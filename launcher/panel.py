@@ -22,7 +22,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import messagebox, ttk
 from typing import Any, Dict, List, Optional
 
 from core.paths import app_root, is_frozen
@@ -31,6 +31,20 @@ TITLE = "工作流聊天面板 · 三 Agent 代码审查"
 UI_FONT = ("Microsoft YaHei UI", 10)
 MONO_FONT = ("Consolas", 9)
 CODE_PREVIEW_LINES = 14
+
+# 视觉主题：深色工作台（背景 / 卡片 / 边框 / 文本 / 强调色）
+BG = "#0b0f14"
+SURFACE = "#111821"
+CARD = "#151d28"
+CARD_HOVER = "#1c2635"
+BORDER = "#263244"
+TEXT = "#e6edf3"
+MUTED = "#8b98a9"
+ACCENT = "#4c8dff"
+ACCENT_ACTIVE = "#6aa1ff"
+DANGER = "#f85149"
+DANGER_ACTIVE = "#ff6b63"
+SUCCESS = "#3fb950"
 
 EXAMPLE_PROMPT = "用 Python 写一个带过期时间的 LRU 缓存 TTLCache(capacity, ttl_seconds)，支持 get/put，线程安全，get/put 均摊 O(1)"
 
@@ -84,13 +98,13 @@ def _mask(key: str) -> str:
 
 # 角色 → (显示名, 颜色)
 ROLES = {
-    "user": ("你", "#1f6feb"),
-    "system": ("编排器", "#8b949e"),
-    "coder": ("编码 Agent", "#2f81f7"),
-    "reviewer": ("审查 Agent", "#b083f0"),
-    "security_reviewer": ("安全审查", "#d29922"),
+    "user": ("你", "#58a6ff"),
+    "system": ("编排器", "#8b98a9"),
+    "coder": ("编码 Agent", "#4c8dff"),
+    "reviewer": ("审查 Agent", "#bc8cff"),
+    "security_reviewer": ("安全审查", "#e3b341"),
     "fixer": ("修复 Agent", "#39c5a0"),
-    "verify": ("机器验收", "#e3b341"),
+    "verify": ("机器验收", "#d29922"),
     "loop": ("循环分支", "#ff9f43"),
     "done": ("结果", "#3fb950"),
     "error": ("错误", "#f85149"),
@@ -109,8 +123,9 @@ class Panel:
         self._last_run_dir: Optional[Path] = None
 
         self.root.title(TITLE)
-        self.root.geometry("1040x820")
-        self.root.minsize(900, 620)
+        self.root.geometry("1080x860")
+        self.root.minsize(920, 640)
+        self.root.configure(bg=BG)
         self._setup_style()
         self._build_ui()
         self.root.after(80, self._drain)
@@ -128,87 +143,169 @@ class Panel:
     # ------------------------------------------------------------------ #
     def _setup_style(self) -> None:
         style = ttk.Style(self.root)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure(".", font=UI_FONT)
-        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 13, "bold"))
-        style.configure("Hint.TLabel", foreground="#6e7681")
-        style.configure("Send.TButton", font=("Microsoft YaHei UI", 10, "bold"))
+        # clam 在 Windows 上也能稳定应用自定义深色配色（vista 主题会忽略大部分颜色）
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+        style.configure(".", font=UI_FONT, background=BG, foreground=TEXT)
+        style.configure("Card.TFrame", background=CARD)
+        style.configure("Header.TFrame", background=BG)
+        style.configure("Title.TLabel", background=BG, foreground=TEXT,
+                        font=("Microsoft YaHei UI", 14, "bold"))
+        style.configure("Subtitle.TLabel", background=BG, foreground=MUTED,
+                        font=("Microsoft YaHei UI", 9))
+        style.configure("Hint.TLabel", background=BG, foreground=MUTED,
+                        font=("Microsoft YaHei UI", 9))
+        style.configure("Card.TLabel", background=CARD, foreground=TEXT)
+        style.configure("CardHint.TLabel", background=CARD, foreground=MUTED,
+                        font=("Microsoft YaHei UI", 9))
+        style.configure("Card.TCheckbutton", background=CARD, foreground=TEXT,
+                        font=UI_FONT, focuscolor=CARD)
+        style.map("Card.TCheckbutton",
+                  background=[("active", CARD)], foreground=[("active", TEXT)])
+        style.configure("Card.TSpinbox", fieldbackground="#0d141d", background=CARD,
+                        foreground=TEXT, arrowcolor=TEXT, bordercolor=BORDER,
+                        lightcolor=CARD, darkcolor=CARD, padding=3)
+        style.map("Card.TSpinbox", fieldbackground=[("readonly", "#0d141d")])
+        style.configure("Send.TButton", font=("Microsoft YaHei UI", 10, "bold"),
+                        background=ACCENT, foreground="#ffffff", bordercolor=ACCENT,
+                        lightcolor=ACCENT, darkcolor=ACCENT, padding=(14, 8),
+                        focuscolor=ACCENT)
+        style.map("Send.TButton",
+                  background=[("disabled", "#2a3444"), ("pressed", ACCENT_ACTIVE),
+                              ("active", ACCENT_ACTIVE)],
+                  foreground=[("disabled", "#6b7686")],
+                  bordercolor=[("disabled", "#2a3444")],
+                  lightcolor=[("disabled", "#2a3444")],
+                  darkcolor=[("disabled", "#2a3444")])
+        style.configure("Stop.TButton", font=("Microsoft YaHei UI", 10, "bold"),
+                        background="#2a1a1d", foreground="#ff9b95", bordercolor="#4a2a2e",
+                        lightcolor="#2a1a1d", darkcolor="#2a1a1d", padding=(14, 8),
+                        focuscolor="#2a1a1d")
+        style.map("Stop.TButton",
+                  background=[("disabled", "#1a2029"), ("pressed", "#4a2227"),
+                              ("active", "#3a2226")],
+                  foreground=[("disabled", "#5b6675")],
+                  bordercolor=[("disabled", "#263244")],
+                  lightcolor=[("disabled", "#1a2029")],
+                  darkcolor=[("disabled", "#1a2029")])
+        style.configure("Ghost.TButton", font=("Microsoft YaHei UI", 9),
+                        background=CARD, foreground=TEXT, bordercolor=BORDER,
+                        lightcolor=CARD, darkcolor=CARD, padding=(10, 6),
+                        focuscolor=CARD)
+        style.map("Ghost.TButton",
+                  background=[("pressed", "#222e3f"), ("active", CARD_HOVER)],
+                  foreground=[("active", "#ffffff")],
+                  bordercolor=[("active", "#3a4a60")],
+                  lightcolor=[("active", CARD_HOVER)],
+                  darkcolor=[("active", CARD_HOVER)])
+        style.configure("Dark.Vertical.TScrollbar", background=CARD,
+                        troughcolor=BG, bordercolor=BG, arrowcolor=MUTED,
+                        lightcolor=CARD, darkcolor=CARD)
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=10)
+        outer = ttk.Frame(self.root, padding=(16, 12, 16, 10))
         outer.pack(fill="both", expand=True)
 
         # -- 顶栏 ---------------------------------------------------------- #
-        head = ttk.Frame(outer)
+        head = ttk.Frame(outer, style="Header.TFrame")
         head.pack(fill="x")
-        ttk.Label(head, text="工作流聊天面板", style="Title.TLabel").pack(side="left")
-        ttk.Label(head, text="编码 → 循环（审查 → 分支 → 修复）直到通过",
-                  style="Hint.TLabel").pack(side="left", padx=10, pady=(4, 0))
+        title_box = ttk.Frame(head, style="Header.TFrame")
+        title_box.pack(side="left")
+        ttk.Label(title_box, text="工作流聊天面板", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(title_box, text="编码 → 循环（审查 → 分支 → 修复）直到通过",
+                  style="Subtitle.TLabel").pack(anchor="w", pady=(2, 0))
 
-        ttk.Button(head, text="📄 最近报告", command=self.open_latest_report).pack(side="right")
-        ttk.Button(head, text="🗑 清空", command=self.clear_chat).pack(side="right", padx=6)
+        ttk.Button(head, text="📄 最近报告", style="Ghost.TButton",
+                   command=self.open_latest_report).pack(side="right", pady=(4, 0))
+        ttk.Button(head, text="🗑 清空", style="Ghost.TButton",
+                   command=self.clear_chat).pack(side="right", padx=(0, 8), pady=(4, 0))
 
         # -- 参数 ---------------------------------------------------------- #
-        params = ttk.Frame(outer)
-        params.pack(fill="x", pady=(8, 6))
-        ttk.Label(params, text="模式").pack(side="left")
+        params = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
+        params.pack(fill="x", pady=(10, 8))
+        ttk.Label(params, text="模式", style="Card.TLabel").pack(side="left")
         ttk.Label(params, text="真实模型 live（离线 mock 已禁用）",
-                  style="Hint.TLabel").pack(side="left", padx=(4, 0))
-        self.key_state = ttk.Label(params, text="", style="Hint.TLabel")
-        self.key_state.pack(side="left", padx=(12, 0))
+                  style="CardHint.TLabel").pack(side="left", padx=(6, 0))
+        self.key_state = ttk.Label(params, text="", style="CardHint.TLabel")
+        self.key_state.pack(side="left", padx=(14, 0))
 
-        ttk.Label(params, text="轮次上限").pack(side="left", padx=(16, 4))
+        ttk.Label(params, text="轮次上限", style="Card.TLabel").pack(side="left", padx=(18, 6))
         self.rounds_var = tk.IntVar(value=3)
-        ttk.Spinbox(params, from_=1, to=20, width=4,
+        ttk.Spinbox(params, from_=1, to=20, width=4, style="Card.TSpinbox",
                     textvariable=self.rounds_var).pack(side="left")
 
         self.parallel_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(params, text="并行审查（主审查 + 安全审查）",
-                        variable=self.parallel_var).pack(side="left", padx=(16, 0))
+                        style="Card.TCheckbutton",
+                        variable=self.parallel_var).pack(side="left", padx=(18, 0))
 
-        ttk.Button(params, text="示例需求", command=self.fill_example).pack(side="right")
-        ttk.Button(params, text="/help", command=lambda: self._handle_command("/help")).pack(
+        ttk.Button(params, text="示例需求", style="Ghost.TButton",
+                   command=self.fill_example).pack(side="right")
+        ttk.Button(params, text="/help", style="Ghost.TButton",
+                   command=lambda: self._handle_command("/help")).pack(
             side="right", padx=(0, 6))
 
         # -- 对话区 -------------------------------------------------------- #
-        chatbox = ttk.Frame(outer)
+        chatbox = tk.Frame(outer, bg=BORDER, highlightthickness=1,
+                           highlightbackground=BORDER, highlightcolor=BORDER)
         chatbox.pack(fill="both", expand=True)
-        self.chat = scrolledtext.ScrolledText(
+        self.chat = tk.Text(
             chatbox, wrap="word", font=UI_FONT, state="disabled", height=12,
-            background="#0d1117", foreground="#e6edf3", insertbackground="#e6edf3",
-            borderwidth=0, relief="flat", padx=12, pady=10, spacing1=2, spacing3=2,
+            background=SURFACE, foreground=TEXT, insertbackground=TEXT,
+            selectbackground="#264f78", borderwidth=0, relief="flat",
+            padx=14, pady=12, spacing1=2, spacing3=2, highlightthickness=0,
         )
-        self.chat.pack(fill="both", expand=True)
+        scrollbar = ttk.Scrollbar(chatbox, orient="vertical", command=self.chat.yview,
+                                  style="Dark.Vertical.TScrollbar")
+        self.chat.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.chat.pack(side="left", fill="both", expand=True)
+
         for role, (_, color) in ROLES.items():
-            self.chat.tag_configure(f"role_{role}", foreground=color,
-                                    font=("Microsoft YaHei UI", 10, "bold"))
-        self.chat.tag_configure("body", foreground="#e6edf3")
-        self.chat.tag_configure("meta", foreground="#6e7681", font=("Microsoft YaHei UI", 9))
-        self.chat.tag_configure("code", font=MONO_FONT, background="#161b22",
-                                foreground="#c9d1d9", lmargin1=16, lmargin2=16)
+            # 角色名做成“标签胶囊”：彩色底 + 白色粗体，一眼区分说话人
+            self.chat.tag_configure(
+                f"role_{role}", foreground="#ffffff", background=color,
+                font=("Microsoft YaHei UI", 9, "bold"), spacing1=6, spacing3=2,
+            )
+        self.chat.tag_configure("body", foreground=TEXT, lmargin1=6, lmargin2=6,
+                                rmargin=8, spacing1=1, spacing3=7)
+        self.chat.tag_configure("body_user", foreground="#dbeafe", background="#13233a",
+                                lmargin1=8, lmargin2=8, rmargin=8, spacing1=3, spacing3=7)
+        self.chat.tag_configure("body_error", foreground="#ffd7d5", background="#2a1518",
+                                lmargin1=8, lmargin2=8, rmargin=8, spacing1=3, spacing3=7)
+        self.chat.tag_configure("body_done", foreground="#d5f5dd", background="#12261a",
+                                lmargin1=8, lmargin2=8, rmargin=8, spacing1=3, spacing3=7)
+        self.chat.tag_configure("meta", foreground=MUTED, font=("Microsoft YaHei UI", 8),
+                                spacing1=2, spacing3=2)
+        self.chat.tag_configure("code", font=MONO_FONT, background="#0d141d",
+                                foreground="#c9d1d9", lmargin1=18, lmargin2=18,
+                                rmargin=8, spacing1=1, spacing3=1)
         self.chat.tag_configure("input", foreground="#9ecbff")
 
         # -- 输入 ---------------------------------------------------------- #
-        entry = ttk.Frame(outer)
-        entry.pack(fill="x", pady=(8, 4))
-        self.input = tk.Text(entry, height=3, wrap="word", font=UI_FONT,
-                             padx=8, pady=6, relief="solid", borderwidth=1)
+        entry = tk.Frame(outer, bg=BG)
+        entry.pack(fill="x", pady=(10, 4))
+        self.input = tk.Text(
+            entry, height=3, wrap="word", font=UI_FONT, padx=10, pady=8,
+            background=CARD, foreground=TEXT, insertbackground=ACCENT,
+            selectbackground="#264f78", relief="flat", borderwidth=0,
+            highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+        )
         self.input.pack(side="left", fill="both", expand=True)
         self.input.bind("<Return>", self._on_enter)
         self.input.bind("<Shift-Return>", lambda e: None)
 
-        actions = ttk.Frame(entry)
-        actions.pack(side="left", fill="y", padx=(8, 0))
+        actions = tk.Frame(entry, bg=BG)
+        actions.pack(side="left", fill="y", padx=(10, 0))
         self.btn_send = ttk.Button(actions, text="发送", style="Send.TButton", command=self.send)
-        self.btn_send.pack(fill="x", pady=(0, 4))
-        self.btn_stop = ttk.Button(actions, text="■ 停止", command=self.stop)
+        self.btn_send.pack(fill="x", pady=(0, 6))
+        self.btn_stop = ttk.Button(actions, text="■ 停止", style="Stop.TButton", command=self.stop)
         self.btn_stop.pack(fill="x")
         self.btn_stop.state(["disabled"])
 
         # -- 状态栏 -------------------------------------------------------- #
-        status = ttk.Frame(outer)
-        status.pack(side="bottom", fill="x", pady=(4, 0))
+        status = ttk.Frame(outer, style="Header.TFrame")
+        status.pack(side="bottom", fill="x", pady=(6, 0))
         self.status_var = tk.StringVar(value="就绪 · 输入需求后按 Enter 发送")
         ttk.Label(status, textvariable=self.status_var, style="Hint.TLabel").pack(side="left")
         self.exit_var = tk.StringVar(value="")
@@ -687,10 +784,11 @@ class Panel:
     # ------------------------------------------------------------------ #
     def _append(self, role: str, text: str) -> None:
         name, _ = ROLES.get(role, (role, ""))
+        body_tag = f"body_{role}" if role in {"user", "error", "done"} else "body"
         self.chat.configure(state="normal")
-        self.chat.insert("end", f"{name}  ", f"role_{role}")
-        self.chat.insert("end", f"{datetime.now():%H:%M:%S}\n", "meta")
-        self.chat.insert("end", text.rstrip() + "\n\n", "body")
+        self.chat.insert("end", f" {name} ", f"role_{role}")
+        self.chat.insert("end", f"  {datetime.now():%H:%M:%S}\n", "meta")
+        self.chat.insert("end", text.rstrip() + "\n\n", body_tag)
         self.chat.see("end")
         self.chat.configure(state="disabled")
 
@@ -703,8 +801,8 @@ class Panel:
             body += f"\n… 还有 {more} 行，完整代码见 runs/<run_id>/artifacts/"
         name, _ = ROLES.get(role, (role, ""))
         self.chat.configure(state="normal")
-        self.chat.insert("end", f"{name}  ", f"role_{role}")
-        self.chat.insert("end", f"{datetime.now():%H:%M:%S} · {title}\n", "meta")
+        self.chat.insert("end", f" {name} ", f"role_{role}")
+        self.chat.insert("end", f"  {datetime.now():%H:%M:%S} · {title}\n", "meta")
         self.chat.insert("end", body + "\n", "code")
         self.chat.insert("end", "\n", "body")
         self.chat.see("end")
