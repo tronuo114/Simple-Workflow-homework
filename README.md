@@ -8,7 +8,19 @@
 入口有两个，同一套代码：**双击 `WorkflowPanel.exe` 打开聊天面板**（输入需求 → 看它跑到通过），
 或命令行 `python -m workflow.cli`。
 
-[![tests](https://img.shields.io/badge/tests-64%20passed-brightgreen)](tests/)
+[快速开始](#一环境搭建与快速开始) · [技术方案](#四技术方案) · [已知限制](#七已知限制) · [与 Olympus4SWE 的边界](#八设计参考与-olympus4swe-的边界) · [设计文档](Design.md)
+
+**核心能力**
+
+- **循环直到审核通过**：`while` 循环体反复执行「机器验收 → 审查 → 条件分支 → 定点修复」，只有审查通过且机器验收通过才放行，轮次预算耗尽则熔断并交出遗留问题。
+- **机器验收优先**：AST 静态检查（由任务 `verify` 契约驱动）+ 干净工作区 pytest；LLM 说通过但测试是红的会被强制驳回并记 DEC。
+- **三 Agent 消息总线**：编码 / 审查 / 修复 Agent 无状态、只认收件箱消息；全部消息按序落盘 `messages.jsonl`，可完整复盘。
+- **状态机与断点续跑**：显式 `Phase` 迁移白名单、原子落盘 `state.json`、`--resume` 从编码/修复/审查阶段继续。
+- **全链路可追溯**：每次决策自动编号写入 `decisions.jsonl` / `DECISIONS.md`，每轮分支写入 `loop_trace`，结束生成 `REPORT.md`。
+- **契约驱动与 Provider 隔离**：验收规则放 `tasks/<id>/meta.json`；`core/providers.py` 隔离 Mock 与 OpenAI 兼容 HTTP 实现，`requests` 调用只出现在 provider 层。
+- **两种入口 + 事件流**：Tkinter 聊天面板与 CLI 共用同一套编排，`--events` 输出 JSONL 事件流；`--parallel-review` 可选主审查 + 安全审查并发。
+
+[![tests](https://img.shields.io/badge/tests-80%20passed-brightgreen)](tests/)
 [![workflow](https://img.shields.io/badge/workflow-loop%20until%20APPROVED-blue)](#42-循环体直到代码审核通过)
 [![panel](https://img.shields.io/badge/panel-chat%20UI-9cf)](#13-第一次运行30-秒)
 [![decisions](https://img.shields.io/badge/decisions-19%20project%20%2B%20per--run-orange)](DECISIONS.md)
@@ -38,6 +50,7 @@
 - [五、最终验收：带过期时间的 LRU 缓存](#五最终验收带过期时间的-lru-缓存)
 - [六、决策记录（DEC）](#六决策记录dec)
 - [七、已知限制](#七已知限制)
+- [八、设计参考与 Olympus4SWE 的边界](#八设计参考与-olympus4swe-的边界)
 
 ---
 
@@ -130,7 +143,7 @@ python -m workflow.cli run --task ttl_cache --mock
 ### 1.4 验证环境
 
 ```powershell
-python -m pytest -q                              # 76 passed（25 缓存 + 5 循环 + 21 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 12 加固）
+python -m pytest -q                              # 80 passed（25 缓存 + 5 循环 + 21 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 16 加固）
 python -m workflow.cli verify --task ttl_cache   # ✅ 通过（25 passed）
 ```
 
@@ -232,7 +245,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push.ps1 -DryRun  
 │   ├── test_prompt_mode.py   3 个聊天模式用例（一次性任务 / 测试推断 / 事件流）
 │   ├── test_extensibility.py 3 个扩展性用例（注册新 Agent / 配置换流水线）
 │   ├── test_contract_prompt.py 4 个验收契约 Prompt 用例
-│   └── test_hardening.py     12 个加固用例（契约化验收 / Provider 隔离 / 状态持久化）
+│   └── test_hardening.py     16 个加固用例（契约化验收 / Provider 隔离与重试分类 / 状态持久化 / doctor 探测）
 ├── mock/                     离线场景数据（故意留坑的初稿 + 修复稿）
 ├── docs/
 │   ├── runbook.md            运行手册（命令 / 产物 / 排错 / 换机器 / 打包）
@@ -606,7 +619,7 @@ stateDiagram-v2
 
 - 实现：[`solutions/ttl_cache.py`](solutions/ttl_cache.py)（约 300 行，含设计注释）
 - 测试：[`tests/test_ttl_cache.py`](tests/test_ttl_cache.py)（25 个用例，0.17s 跑完）
-- 结果：`python -m pytest -q` → **76 passed**（其中缓存 25 个、加固回归 12 个）
+- 结果：`python -m pytest -q` → **80 passed**（其中缓存 25 个、加固回归 16 个）
 - 由工作流自己跑一遍：面板输入「写一个带过期时间的 LRU 缓存，线程安全」→
   第 1 轮验收失败 → 修复 → 第 2 轮 `25 passed` → APPROVED（报告见 `runs/<run_id>/REPORT.md`）
 
@@ -678,7 +691,7 @@ stateDiagram-v2
 
 1. **mock 不是模型能力证明**：它只证明编排正确，真实效果请 `--live`。
 2. **测试决定上限**：机器验收只覆盖已写的 25 个缓存用例、5 个循环体用例、21 个面板用例、
-   3 个聊天模式用例、3 个并行审查用例、3 个扩展用例、4 个验收契约用例与 12 个加固用例；
+   3 个聊天模式用例、3 个并行审查用例、3 个扩展用例、4 个验收契约用例与 16 个加固用例；
    没覆盖的行为，LLM 审查也未必发现。
 3. **单机单写者**：同一 `run_id` 不能被两个进程同时续跑（无文件锁）。
 4. **默认单审查 Agent**：一次迭代默认只跑一个审查 Agent；并行审查需显式开启 `--parallel-review`
@@ -690,6 +703,25 @@ stateDiagram-v2
 9. **exe 是构建产物**：源码更新后要重跑 `scripts/build_exe.ps1` 才会同步到面板。
 10. **跨机器要配环境变量**：`PYTHON`（解释器）、`GH_PUSH_HOME`（上传工具）、
     `WORKFLOW_HOME`（面板单独拷走时指定根目录），见 [DEC-013](docs/decisions/DEC-013-portability.md)。
+
+---
+
+## 八、设计参考与 Olympus4SWE 的边界
+
+本项目最初是一份三 Agent 工作流作业；本轮优化明确参考了 **Olympus4SWE**（本地参考项目，见其
+`AGENTS.md` 与 `docs/ARCHITECTURE.md`）的工程原则，只吸收与作业体量匹配的部分：
+
+| 借鉴点 | Olympus4SWE 的原始原则 | 本项目的落地 |
+| --- | --- | --- |
+| 契约驱动验收 | 开工前冻结验收单（Acceptance Spec），规则由契约声明而非写死 | `tasks/ttl_cache/meta.json` 的 `verify` 字段声明检查项，`core/verify.py` 按契约执行；无契约回退默认规则/通用检查 |
+| Provider 隔离 | 仅 `providers/` 接触厂商协议，上层依赖抽象 | `core/providers.py`：`Provider` 协议 + `MockProvider` / `OpenAICompatibleProvider` + 注册工厂；`core/llm_client.py` 只做配置/解析/日志 |
+| 确定性控制面 | 状态迁移、轮次预算、机器裁决由确定性代码掌控 | 原有 `Phase.TRANSITIONS` 白名单、轮次熔断、机器验收优先；本轮补状态文件损坏的可操作报错与 artifact 原子写入 |
+| 架构不变量与可追溯 | 分层依赖约束 + 决策/事件留痕 | 现有 `core/` 不 import 上层的单向依赖、运行级 DEC / `messages.jsonl` / `loop_trace`；本轮在 `docs/architecture.md` 与 README 中补充 `providers.py` 边界说明 |
+| 文档诚实 | 明确未验证项与安全边界 | README 补全「机器验收会执行 LLM 生成代码」的风险说明，并修正过时的并行审查描述 |
+
+**明确没有照搬**（避免把作业做成缩小版 Olympus）：不引入 Pydantic / FastAPI / React /
+SQLite WAL 事件库 / git worktree 沙盒 / 外部 AgentDriver / 独立验证员进程；保持三 Agent
+最小拓扑、原有 CLI 与 `--mock` 演示、依赖仅 `requests` + `pytest`。
 
 ---
 

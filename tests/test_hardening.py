@@ -17,6 +17,7 @@ from core.providers import (  # noqa: E402
     OpenAICompatibleProvider,
     available_providers,
     create_provider,
+    probe_endpoint,
     register_provider,
 )
 from core.state import (  # noqa: E402
@@ -239,3 +240,73 @@ def test_illegal_state_transition_rejected() -> None:
     state = WorkflowState(run_id="r", task_id="t", phase=Phase.APPROVED)
     with pytest.raises(IllegalTransition):
         state.transition(Phase.CODING)
+
+
+# --------------------------------------------------------------------------- #
+# Provider 重试分类 / doctor 探测 / DEC 原子写
+# --------------------------------------------------------------------------- #
+def _openai_config(**overrides):
+    config = {
+        "provider": "openai",
+        "api_key": "sk-test",
+        "base_url": "https://example.invalid/v1",
+        "model": "demo-model",
+        "timeout": 5,
+        "retries": 3,
+    }
+    config.update(overrides)
+    return config
+
+
+def test_non_retryable_4xx_fails_fast() -> None:
+    session = _FakeSession([_FakeResponse(400, text="bad request")])
+    provider = OpenAICompatibleProvider(_openai_config(), session=session, sleep=lambda _: None)
+    with pytest.raises(LLMError) as ctx:
+        provider.complete("coder", "sys", "user")
+    assert "HTTP 400" in str(ctx.value)
+    assert len(session.calls) == 1
+
+
+def test_retryable_5xx_is_retried_then_succeeds() -> None:
+    session = _FakeSession([
+        _FakeResponse(503, text="unavailable"),
+        _FakeResponse(200, {"choices": [{"message": {"content": "ok"}}], "usage": {}}),
+    ])
+    sleeps = []
+    provider = OpenAICompatibleProvider(_openai_config(retries=2), session=session, sleep=sleeps.append)
+    assert provider.complete("coder", "sys", "user") == "ok"
+    assert len(session.calls) == 2
+    assert sleeps == [1.5]
+
+
+def test_probe_endpoint_success_and_network_error() -> None:
+    session = _FakeSession([_FakeResponse(200, text="pong")])
+    result = probe_endpoint(_openai_config(), session=session, timeout=3)
+    assert result["ok"] is True
+    assert result["status_code"] == 200
+    assert result["text"] == "pong"
+
+    class _BoomSession:
+        def post(self, *args, **kwargs):
+            raise RuntimeError("network down")
+
+    failed = probe_endpoint(_openai_config(), session=_BoomSession())
+    assert failed["ok"] is False
+    assert failed["status_code"] is None
+    assert "network down" in failed["error"]
+
+
+def test_dec_index_write_is_atomic(tmp_path: Path) -> None:
+    from core.dec import DecRecorder
+
+    recorder = DecRecorder("run:test", tmp_path / "run", title="test")
+    dec = recorder.record(
+        title="测试决策", context="背景", decision="决定", rationale="理由",
+        options=["A", "B"], consequences="无",
+    )
+    assert dec.dec_id == "DEC-001"
+    assert (tmp_path / "run" / "DECISIONS.md").is_file()
+    assert list((tmp_path / "run").glob("*.tmp")) == []
+    # 再次记录能恢复编号并重建索引
+    second = recorder.record(title="第二条", context="背景", decision="决定", rationale="理由")
+    assert second.dec_id == "DEC-002"

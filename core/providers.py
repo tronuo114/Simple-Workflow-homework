@@ -27,6 +27,10 @@ class LLMError(RuntimeError):
     """模型调用失败（网络、鉴权、返回格式异常）。"""
 
 
+#: 值得重试的 HTTP 状态码；其余 4xx（400/404/422 等）立即失败，避免无意义重试。
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 522, 524})
+
+
 class Provider(Protocol):
     """Agent/LLMClient 依赖的最小模型接口。"""
 
@@ -168,7 +172,10 @@ class OpenAICompatibleProvider:
                     return text
                 if resp.status_code in (401, 403):
                     raise LLMError(f"鉴权失败({resp.status_code})：检查 AGENT_API_KEY / base_url")
-                last_err = LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                err = LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                if resp.status_code not in RETRYABLE_STATUS:
+                    raise err
+                last_err = err
             except requests.RequestException as exc:
                 last_err = exc
             if attempt <= retries:
@@ -212,6 +219,43 @@ def create_provider(
     return factory(config, mock_root=mock_root, session=session)
 
 
+def probe_endpoint(
+    config: Dict[str, Any], *, session: Any = None, timeout: int = 20
+) -> Dict[str, Any]:
+    """发一次极小请求探测端点连通性（doctor ``/test`` 用，不经过重试循环）。
+
+    返回 ``{ok, status_code, elapsed, text}`` 或 ``{ok: False, status_code: None, elapsed, error}``。
+    """
+    client = session or requests
+    url = str(config.get("base_url", "")).rstrip("/") + "/chat/completions"
+    payload = {
+        "model": config.get("model"),
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+        "temperature": 0,
+    }
+    headers = {
+        "Authorization": f"Bearer {config.get('api_key', '')}",
+        "Content-Type": "application/json",
+    }
+    started = time.time()
+    try:
+        resp = client.post(url, json=payload, timeout=timeout, headers=headers)
+        return {
+            "ok": resp.status_code == 200,
+            "status_code": resp.status_code,
+            "elapsed": round(time.time() - started, 2),
+            "text": (resp.text or "")[:160],
+        }
+    except Exception as exc:  # noqa: BLE001 - 网络异常统一返回给调用方展示
+        return {
+            "ok": False,
+            "status_code": None,
+            "elapsed": round(time.time() - started, 2),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 def _build_mock(config: Dict[str, Any], *, mock_root: Optional[Path] = None, session: Any = None) -> Provider:
     return MockProvider(mock_root or (PROJECT_ROOT / "mock"))
 
@@ -230,7 +274,9 @@ __all__ = [
     "OpenAICompatibleProvider",
     "Provider",
     "ProviderFactory",
+    "RETRYABLE_STATUS",
     "available_providers",
     "create_provider",
+    "probe_endpoint",
     "register_provider",
 ]
