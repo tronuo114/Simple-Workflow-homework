@@ -26,25 +26,25 @@ from tkinter import messagebox, ttk
 from typing import Any, Dict, List, Optional
 
 from core.paths import app_root, is_frozen
+from launcher.connection import build_probe_config, probe_endpoint
+from launcher.theme import (
+    ACCENT,
+    BG,
+    BORDER,
+    CARD,
+    CARD_HOVER,
+    DANGER,
+    MUTED,
+    SUCCESS,
+    SURFACE,
+    TEXT,
+    UI_FONT,
+    MONO_FONT,
+    apply_theme,
+)
 
 TITLE = "工作流聊天面板 · 三 Agent 代码审查"
-UI_FONT = ("Microsoft YaHei UI", 10)
-MONO_FONT = ("Consolas", 9)
 CODE_PREVIEW_LINES = 14
-
-# 视觉主题：深色工作台（背景 / 卡片 / 边框 / 文本 / 强调色）
-BG = "#0b0f14"
-SURFACE = "#111821"
-CARD = "#151d28"
-CARD_HOVER = "#1c2635"
-BORDER = "#263244"
-TEXT = "#e6edf3"
-MUTED = "#8b98a9"
-ACCENT = "#4c8dff"
-ACCENT_ACTIVE = "#6aa1ff"
-DANGER = "#f85149"
-DANGER_ACTIVE = "#ff6b63"
-SUCCESS = "#3fb950"
 
 EXAMPLE_PROMPT = "用 Python 写一个带过期时间的 LRU 缓存 TTLCache(capacity, ttl_seconds)，支持 get/put，线程安全，get/put 均摊 O(1)"
 
@@ -148,65 +148,7 @@ class Panel:
     # 界面
     # ------------------------------------------------------------------ #
     def _setup_style(self) -> None:
-        style = ttk.Style(self.root)
-        # clam 在 Windows 上也能稳定应用自定义深色配色（vista 主题会忽略大部分颜色）
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure(".", font=UI_FONT, background=BG, foreground=TEXT)
-        style.configure("Card.TFrame", background=CARD)
-        style.configure("Header.TFrame", background=BG)
-        style.configure("Title.TLabel", background=BG, foreground=TEXT,
-                        font=("Microsoft YaHei UI", 14, "bold"))
-        style.configure("Subtitle.TLabel", background=BG, foreground=MUTED,
-                        font=("Microsoft YaHei UI", 9))
-        style.configure("Hint.TLabel", background=BG, foreground=MUTED,
-                        font=("Microsoft YaHei UI", 9))
-        style.configure("Card.TLabel", background=CARD, foreground=TEXT)
-        style.configure("CardHint.TLabel", background=CARD, foreground=MUTED,
-                        font=("Microsoft YaHei UI", 9))
-        style.configure("Card.TCheckbutton", background=CARD, foreground=TEXT,
-                        font=UI_FONT, focuscolor=CARD)
-        style.map("Card.TCheckbutton",
-                  background=[("active", CARD)], foreground=[("active", TEXT)])
-        style.configure("Card.TSpinbox", fieldbackground="#0d141d", background=CARD,
-                        foreground=TEXT, arrowcolor=TEXT, bordercolor=BORDER,
-                        lightcolor=CARD, darkcolor=CARD, padding=3)
-        style.map("Card.TSpinbox", fieldbackground=[("readonly", "#0d141d")])
-        style.configure("Send.TButton", font=("Microsoft YaHei UI", 10, "bold"),
-                        background=ACCENT, foreground="#ffffff", bordercolor=ACCENT,
-                        lightcolor=ACCENT, darkcolor=ACCENT, padding=(14, 8),
-                        focuscolor=ACCENT)
-        style.map("Send.TButton",
-                  background=[("disabled", "#2a3444"), ("pressed", ACCENT_ACTIVE),
-                              ("active", ACCENT_ACTIVE)],
-                  foreground=[("disabled", "#6b7686")],
-                  bordercolor=[("disabled", "#2a3444")],
-                  lightcolor=[("disabled", "#2a3444")],
-                  darkcolor=[("disabled", "#2a3444")])
-        style.configure("Stop.TButton", font=("Microsoft YaHei UI", 10, "bold"),
-                        background="#2a1a1d", foreground="#ff9b95", bordercolor="#4a2a2e",
-                        lightcolor="#2a1a1d", darkcolor="#2a1a1d", padding=(14, 8),
-                        focuscolor="#2a1a1d")
-        style.map("Stop.TButton",
-                  background=[("disabled", "#1a2029"), ("pressed", "#4a2227"),
-                              ("active", "#3a2226")],
-                  foreground=[("disabled", "#5b6675")],
-                  bordercolor=[("disabled", "#263244")],
-                  lightcolor=[("disabled", "#1a2029")],
-                  darkcolor=[("disabled", "#1a2029")])
-        style.configure("Ghost.TButton", font=("Microsoft YaHei UI", 9),
-                        background=CARD, foreground=TEXT, bordercolor=BORDER,
-                        lightcolor=CARD, darkcolor=CARD, padding=(10, 6),
-                        focuscolor=CARD)
-        style.map("Ghost.TButton",
-                  background=[("pressed", "#222e3f"), ("active", CARD_HOVER)],
-                  foreground=[("active", "#ffffff")],
-                  bordercolor=[("active", "#3a4a60")],
-                  lightcolor=[("active", CARD_HOVER)],
-                  darkcolor=[("active", CARD_HOVER)])
-        style.configure("Dark.Vertical.TScrollbar", background=CARD,
-                        troughcolor=BG, bordercolor=BG, arrowcolor=MUTED,
-                        lightcolor=CARD, darkcolor=CARD)
+        apply_theme(self.root)
 
     def _build_ui(self) -> None:
         outer = ttk.Frame(self.root, padding=(16, 12, 16, 10))
@@ -625,38 +567,10 @@ class Panel:
     # -- 连接状态：在线 / 离线 / 未连接 / 检测中 ------------------------ #
     def _probe_config(self) -> Dict[str, Any]:
         """汇总 config/agents.json + .env + 环境变量，供连通性探测使用。"""
-        cfg: Dict[str, Any] = {
-            "provider": "openai",
-            "base_url": "https://api.deepseek.com/v1",
-            "model": "deepseek-chat",
-        }
-        path = self.home / "config" / "agents.json"
-        if path.is_file():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    cfg.update(data)
-            except (OSError, json.JSONDecodeError):
-                pass
-        env = self._read_env()
-        for field, env_name in (
-            ("model", "AGENT_MODEL"),
-            ("base_url", "AGENT_BASE_URL"),
-            ("provider", "AGENT_PROVIDER"),
-        ):
-            value = os.environ.get(env_name) or env.get(env_name)
-            if value:
-                cfg[field] = value
-        key_env = str(cfg.get("api_key_env") or "AGENT_API_KEY")
-        cfg["api_key"] = (
-            os.environ.get(key_env) or env.get(key_env) or cfg.get("api_key", "")
-        )
-        return cfg
+        return build_probe_config(self.home, self._read_env(), os.environ)
 
     def _probe(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """真实发一次极小请求；测试可替换此方法避免触网。"""
-        from core.providers import probe_endpoint
-
         return probe_endpoint(config, timeout=8)
 
     def _set_connection_state(

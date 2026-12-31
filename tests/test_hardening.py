@@ -330,6 +330,29 @@ def test_explain_http_error_mentions_budget_and_limits() -> None:
     assert "鉴权失败" in explain_http_error(401, "bad key")
 
 
+def test_build_probe_config_merges_config_env_file_and_environ(tmp_path: Path) -> None:
+    from launcher.connection import build_probe_config
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / "agents.json").write_text(
+        json.dumps({"model": "cfg-model", "base_url": "https://cfg.example/v1"}),
+        encoding="utf-8",
+    )
+    env_file = {"AGENT_MODEL": "env-file-model", "AGENT_API_KEY": "sk-file-key"}
+    environ = {"AGENT_BASE_URL": "https://os.example/v1"}
+    cfg = build_probe_config(tmp_path, env_file, environ)
+    self_model = cfg["model"]
+    assert self_model == "env-file-model"      # .env 覆盖 agents.json
+    assert cfg["base_url"] == "https://os.example/v1"  # 环境变量优先级最高
+    assert cfg["api_key"] == "sk-file-key"
+
+    # 没有任何覆盖时使用默认端点/模型
+    defaults = build_probe_config(tmp_path / "empty", {}, {})
+    assert defaults["model"] == "deepseek-chat"
+    assert defaults["base_url"] == "https://api.deepseek.com/v1"
+
+
 def test_dec_index_write_is_atomic(tmp_path: Path) -> None:
     from core.dec import DecRecorder
 
