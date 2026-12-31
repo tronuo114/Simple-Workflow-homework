@@ -116,7 +116,7 @@ sequenceDiagram
 │   base.py  coder.py  reviewer.py  fixer.py                   │
 ├──────────────────────────────────────────────────────────────┤
 │ core/            基础设施：模型 / 消息总线 / 状态 / DEC / 验收  │
-│   llm_client.py  bus.py  state.py  dec.py  verify.py         │
+│   providers.py  llm_client.py  bus.py  state.py  dec.py  verify.py │
 └──────────────────────────────────────────────────────────────┘
 ```
 

@@ -130,7 +130,7 @@ python -m workflow.cli run --task ttl_cache --mock
 ### 1.4 验证环境
 
 ```powershell
-python -m pytest -q                              # 64 passed（25 缓存 + 5 循环 + 21 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约）
+python -m pytest -q                              # 76 passed（25 缓存 + 5 循环 + 21 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 12 加固）
 python -m workflow.cli verify --task ttl_cache   # ✅ 通过（25 passed）
 ```
 
@@ -193,12 +193,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push.ps1 -DryRun  
 │
 ├── core/                     基础设施
 │   ├── paths.py              应用根目录解析（源码 / exe / WORKFLOW_HOME）
-│   ├── llm_client.py         OpenAI 兼容 + mock provider + 解析容错
+│   ├── providers.py          Provider 抽象 + MockProvider + OpenAI 兼容 HTTP 实现
+│   ├── llm_client.py         配置加载 / 解析容错 / 调用日志（依赖 providers 协议）
 │   ├── bus.py                消息总线（收件箱 + JSONL 落盘）
 │   ├── state.py              状态机 / 迁移白名单 / 原子落盘 / loop_trace
 │   ├── dec.py                DEC 记录器（自动编号、索引重建）
-│   ├── verify.py             AST 静态检查 + pytest 执行
-│   └── doctor.py             链路自检（/test 的后端：文件/配置/Key/网络/pytest）
+│   └── verify.py             契约驱动的 AST 静态检查 + pytest 执行
 │
 ├── agents/                   三个 Agent（无状态，只认消息）
 │   ├── base.py               共同骨架（收件箱 / 回复 / Prompt）
@@ -209,8 +209,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push.ps1 -DryRun  
 │
 ├── workflow/                 编排层
 │   ├── orchestrator.py       ★ 循环体（审查 → 分支 → 修复）+ 状态机 + 决策点
-│   ├── task.py               任务定义
+│   ├── task.py               任务定义（含 meta.json 里的 verify 验收契约）
 │   ├── report.py             REPORT.md 生成（含循环轨迹表）
+│   ├── doctor.py             链路自检（/test 的后端：文件/配置/Key/网络/pytest）
 │   └── cli.py                命令行
 │
 ├── launcher/                 ★ 桌面启动面板
@@ -227,9 +228,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push.ps1 -DryRun  
 ├── tests/
 │   ├── test_ttl_cache.py     25 个缓存验收用例
 │   ├── test_workflow_loop.py 5 个循环体用例（重复 / 熔断 / 机器优先 / 双阶段续跑）
-│   ├── test_launcher_panel.py 20 个聊天面板用例（命令拼装 / 发送 / 事件渲染 / 状态 / 斜杠指令）
+│   ├── test_launcher_panel.py 21 个聊天面板用例（命令拼装 / 发送 / 事件渲染 / 状态 / 斜杠指令）
 │   ├── test_prompt_mode.py   3 个聊天模式用例（一次性任务 / 测试推断 / 事件流）
-│   └── test_extensibility.py 3 个扩展性用例（注册新 Agent / 配置换流水线）
+│   ├── test_extensibility.py 3 个扩展性用例（注册新 Agent / 配置换流水线）
+│   ├── test_contract_prompt.py 4 个验收契约 Prompt 用例
+│   └── test_hardening.py     12 个加固用例（契约化验收 / Provider 隔离 / 状态持久化）
 ├── mock/                     离线场景数据（故意留坑的初稿 + 修复稿）
 ├── docs/
 │   ├── runbook.md            运行手册（命令 / 产物 / 排错 / 换机器 / 打包）
@@ -603,7 +606,7 @@ stateDiagram-v2
 
 - 实现：[`solutions/ttl_cache.py`](solutions/ttl_cache.py)（约 300 行，含设计注释）
 - 测试：[`tests/test_ttl_cache.py`](tests/test_ttl_cache.py)（25 个用例，0.17s 跑完）
-- 结果：`python -m pytest -q` → **64 passed**（其中缓存 25 个）
+- 结果：`python -m pytest -q` → **76 passed**（其中缓存 25 个、加固回归 12 个）
 - 由工作流自己跑一遍：面板输入「写一个带过期时间的 LRU 缓存，线程安全」→
   第 1 轮验收失败 → 修复 → 第 2 轮 `25 passed` → APPROVED（报告见 `runs/<run_id>/REPORT.md`）
 
@@ -675,16 +678,18 @@ stateDiagram-v2
 
 1. **mock 不是模型能力证明**：它只证明编排正确，真实效果请 `--live`。
 2. **测试决定上限**：机器验收只覆盖已写的 25 个缓存用例、5 个循环体用例、21 个面板用例、
-   3 个聊天模式用例、3 个并行审查用例、3 个扩展用例与 4 个验收契约用例；
+   3 个聊天模式用例、3 个并行审查用例、3 个扩展用例、4 个验收契约用例与 12 个加固用例；
    没覆盖的行为，LLM 审查也未必发现。
 3. **单机单写者**：同一 `run_id` 不能被两个进程同时续跑（无文件锁）。
-4. **循环是顺序单步的**：一次迭代只跑一个审查 Agent，没有并行审查分支（[DEC-014](docs/decisions/DEC-014-review-loop.md)）。
-5. **不支持 per-key TTL**：这是 [DEC-007](docs/decisions/DEC-007-ttlcache-data-structure.md) 里明确接受的代价。
-6. **成本无精细控制**：轮次是唯一预算旋钮，没有 token 计费与限流。
-7. **静态检查是启发式**：只把「锁、签名、类存在、语法」设为硬性，其余降级为警告。
-8. **exe 是构建产物**：源码更新后要重跑 `scripts/build_exe.ps1` 才会同步到面板。
-9. **跨机器要配环境变量**：`PYTHON`（解释器）、`GH_PUSH_HOME`（上传工具）、
-   `WORKFLOW_HOME`（面板单独拷走时指定根目录），见 [DEC-013](docs/decisions/DEC-013-portability.md)。
+4. **默认单审查 Agent**：一次迭代默认只跑一个审查 Agent；并行审查需显式开启 `--parallel-review`
+   或面板勾选「并行审查」，开启后主审查与安全审查并发执行、结论取交集（[DEC-014](docs/decisions/DEC-014-review-loop.md)、[DEC-016](docs/decisions/DEC-016-chat-entry.md)）。
+5. **机器验收会执行生成代码**：`verify` / 每轮验收会把 LLM 生成的代码写进 `runs/<run_id>/workspace/` 并直接跑 pytest，等价于以当前用户权限执行模型生成的 Python 代码。请只在可信代码/隔离环境（虚拟机、容器、低权限账户）中审查来历不明的需求。
+6. **不支持 per-key TTL**：这是 [DEC-007](docs/decisions/DEC-007-ttlcache-data-structure.md) 里明确接受的代价。
+7. **成本无精细控制**：轮次是唯一预算旋钮，没有 token 计费与限流。
+8. **静态检查是启发式**：检查项由任务 `meta.json` 的 `verify` 契约驱动；TTL 任务把「锁、签名、类存在、语法」设为硬性，其余降级为警告。
+9. **exe 是构建产物**：源码更新后要重跑 `scripts/build_exe.ps1` 才会同步到面板。
+10. **跨机器要配环境变量**：`PYTHON`（解释器）、`GH_PUSH_HOME`（上传工具）、
+    `WORKFLOW_HOME`（面板单独拷走时指定根目录），见 [DEC-013](docs/decisions/DEC-013-portability.md)。
 
 ---
 

@@ -87,6 +87,8 @@ class Task:
             meta["module_name"] = known.module_name
             meta["class_name"] = known.class_name
             meta["tests"] = list(known.meta.get("tests", []))
+            if known.verify_contract is not None:
+                meta["verify"] = known.verify_contract
             meta["adopted_from"] = known.task_id
             requirements = known.requirements_text or requirements
 
@@ -122,6 +124,12 @@ class Task:
     @property
     def target_file(self) -> str:
         return self.meta["target_file"]
+
+    @property
+    def verify_contract(self) -> Optional[Dict[str, Any]]:
+        """任务在 ``meta.json`` 里声明的静态验收契约；未声明返回 None。"""
+        value = self.meta.get("verify")
+        return dict(value) if isinstance(value, dict) else None
 
     @property
     def test_files(self) -> Dict[str, Path]:

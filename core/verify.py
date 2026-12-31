@@ -39,7 +39,18 @@ def _pytest_command(args: List[str]) -> List[str]:
 # --------------------------------------------------------------------------- #
 # 静态检查
 # --------------------------------------------------------------------------- #
-REQUIRED_METHODS = {"get", "put", "__init__"}
+#: 任务没有在 ``meta.json`` 里声明 ``verify`` 契约时使用的默认规则（保持向后兼容）。
+DEFAULT_VERIFY_CONTRACT: Dict[str, Any] = {
+    "required_methods": ["get", "put", "__init__"],
+    "signatures": {"get": 2, "put": 3},
+    "require_lock": True,
+    "hot_methods": ["get", "put"],
+    "forbid_hot_loops": True,
+    "require_ordered_structure": True,
+    "require_expiry_cleanup": True,
+}
+
+REQUIRED_METHODS = set(DEFAULT_VERIFY_CONTRACT["required_methods"])
 
 
 def _generic_checks(tree: ast.AST, code: str, add) -> None:
@@ -65,8 +76,26 @@ def _generic_checks(tree: ast.AST, code: str, add) -> None:
     add("没有占位实现", not placeholders, "；".join(sorted(set(placeholders))) or "未发现 pass/... 占位")
 
 
-def static_check(code: str, class_name: str = "TTLCache") -> Dict[str, Any]:
-    """AST 静态检查，返回 {"passed": bool, "checks": [...], "warnings": [...]}。"""
+def _resolve_contract(contract: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """合并默认规则与任务声明契约；任务可覆盖任意一项。"""
+    rules = dict(DEFAULT_VERIFY_CONTRACT)
+    if contract:
+        rules.update(contract)
+    return rules
+
+
+def static_check(
+    code: str,
+    class_name: str = "TTLCache",
+    *,
+    contract: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """AST 静态检查，返回 {"passed": bool, "checks": [...], "warnings": [...]}。
+
+    检查项由 ``contract``（来自任务 ``meta.json`` 的 ``verify`` 字段）驱动；
+    未传契约时使用 :data:`DEFAULT_VERIFY_CONTRACT` 保持兼容。``class_name`` 为空
+    时退化为通用检查（语法、非空、无占位）。
+    """
     checks: List[Dict[str, Any]] = []
     warnings: List[str] = []
 
@@ -92,61 +121,74 @@ def static_check(code: str, class_name: str = "TTLCache") -> Dict[str, Any]:
         passed = all(c["ok"] for c in checks if c["hard"])
         return {"passed": passed, "checks": checks, "warnings": warnings, "generic": True}
 
+    rules = _resolve_contract(contract)
     cls = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name), None)
     add(f"类 {class_name} 存在", cls is not None, "顶层定义" if cls else "未找到该类的顶层定义")
     methods = {n.name for n in (cls.body if cls else []) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    missing = REQUIRED_METHODS - methods
-    add("必需方法齐全", not missing, f"缺少 {sorted(missing)}" if missing else f"{sorted(REQUIRED_METHODS)} 齐备")
+    required_methods = set(rules.get("required_methods") or ())
+    missing = required_methods - methods
+    add("必需方法齐全", not missing, f"缺少 {sorted(missing)}" if missing else f"{sorted(required_methods)} 齐备")
 
-    # get/put 签名
-    if cls:
-        get_node = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "get"), None)
-        put_node = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "put"), None)
-        if get_node:
-            add("get 签名", len(get_node.args.args) >= 2,
-                f"参数 {[a.arg for a in get_node.args.args]}")
-        if put_node:
-            add("put 签名", len(put_node.args.args) >= 3,
-                f"参数 {[a.arg for a in put_node.args.args]}")
+    # 方法签名（最少位置参数个数，含 self）
+    signatures = rules.get("signatures") or {}
+    if cls and isinstance(signatures, dict):
+        for method_name, min_args in signatures.items():
+            node = next(
+                (n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == method_name),
+                None,
+            )
+            if node is not None:
+                add(
+                    f"{method_name} 签名",
+                    len(node.args.args) >= int(min_args),
+                    f"参数 {[a.arg for a in node.args.args]}",
+                )
 
     # 线程安全
-    lock_patterns = [
-        "threading.Lock", "threading.RLock", "threading.Condition",
-        "from threading import Lock", "from threading import RLock", "Lock()", "RLock()",
-    ]
-    has_lock = any(p in code for p in lock_patterns)
-    uses_with = bool(re.search(r"with\s+self\._\w*lock\w*", code))
-    add("线程安全（锁）", has_lock and uses_with,
-        "检测到 with self._lock 临界区" if has_lock and uses_with
-        else "未检测到锁或未用 with 保护")
+    if rules.get("require_lock", False):
+        lock_patterns = [
+            "threading.Lock", "threading.RLock", "threading.Condition",
+            "from threading import Lock", "from threading import RLock", "Lock()", "RLock()",
+        ]
+        has_lock = any(p in code for p in lock_patterns)
+        uses_with = bool(re.search(r"with\s+self\._\w*lock\w*", code))
+        add("线程安全（锁）", has_lock and uses_with,
+            "检测到 with self._lock 临界区" if has_lock and uses_with
+            else "未检测到锁或未用 with 保护")
 
-    # O(1) 隐患：get/put 里出现整表线性扫描
-    hot_nodes = []
-    if cls:
-        hot_nodes = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in ("get", "put")]
-    scan_hits: List[str] = []
-    for fn in hot_nodes:
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("sorted", "min", "max"):
-                scan_hits.append(f"{fn.name}() 调用 {node.func.id}()")
-            # for 循环 / 推导式遍历容器才是全表扫描；while 弹出队首属于均摊 O(1)，放行
-            if isinstance(node, (ast.For, ast.ListComp, ast.GeneratorExp, ast.SetComp, ast.DictComp)):
-                scan_hits.append(f"{fn.name}() 含 {type(node).__name__} 循环")
-    add("get/put 无整表扫描", not scan_hits,
-        "；".join(sorted(set(scan_hits))) if scan_hits else "未见 sorted/min/max 或循环", hard=False)
+    # 热点方法里的整表线性扫描
+    hot_methods = set(rules.get("hot_methods") or ())
+    if rules.get("forbid_hot_loops", False) and cls and hot_methods:
+        hot_nodes = [
+            n for n in cls.body
+            if isinstance(n, ast.FunctionDef) and n.name in hot_methods
+        ]
+        scan_hits: List[str] = []
+        for fn in hot_nodes:
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("sorted", "min", "max"):
+                    scan_hits.append(f"{fn.name}() 调用 {node.func.id}()")
+                # for 循环 / 推导式遍历容器才是全表扫描；while 弹出队首属于均摊 O(1)，放行
+                if isinstance(node, (ast.For, ast.ListComp, ast.GeneratorExp, ast.SetComp, ast.DictComp)):
+                    scan_hits.append(f"{fn.name}() 含 {type(node).__name__} 循环")
+        label = "/".join(sorted(hot_methods))
+        add(f"{label} 无整表扫描", not scan_hits,
+            "；".join(sorted(set(scan_hits))) if scan_hits else "未见 sorted/min/max 或循环", hard=False)
 
     # OrderedDict / 双链表迹象（手写双向链表同样是 O(1) 的合法方案）
-    uses_ordered = "OrderedDict" in code or "move_to_end" in code
-    uses_linked_list = ("prev" in code and "next" in code) or ("_head" in code and "_tail" in code)
-    add("使用有序结构", uses_ordered or uses_linked_list,
-        "OrderedDict / move_to_end" if uses_ordered
-        else ("双向链表（prev/next）" if uses_linked_list else "未检测到 LRU 顺序结构"),
-        hard=False)
+    if rules.get("require_ordered_structure", False):
+        uses_ordered = "OrderedDict" in code or "move_to_end" in code
+        uses_linked_list = ("prev" in code and "next" in code) or ("_head" in code and "_tail" in code)
+        add("使用有序结构", uses_ordered or uses_linked_list,
+            "OrderedDict / move_to_end" if uses_ordered
+            else ("双向链表（prev/next）" if uses_linked_list else "未检测到 LRU 顺序结构"),
+            hard=False)
 
     # 过期条目清理
-    add("含过期清理逻辑", ("expire" in code or "ttl" in code.lower()) and ("purge" in code or "del " in code),
-        "检测到过期字段与删除动作" if ("purge" in code or "del " in code) else "未见过期清理",
-        hard=False)
+    if rules.get("require_expiry_cleanup", False):
+        add("含过期清理逻辑", ("expire" in code or "ttl" in code.lower()) and ("purge" in code or "del " in code),
+            "检测到过期字段与删除动作" if ("purge" in code or "del " in code) else "未见过期清理",
+            hard=False)
 
     passed = all(c["ok"] for c in checks if c["hard"])
     return {"passed": passed, "checks": checks, "warnings": warnings}
@@ -228,11 +270,12 @@ def verify_standalone(
     class_name: str = "TTLCache",
     test_files: Optional[Dict[str, Path]] = None,
     run_tests_too: bool = True,
+    contract: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """不依赖 runs/ 的独立验收（CLI ``verify`` 用）。"""
     import tempfile
 
-    static = static_check(code, class_name=class_name)
+    static = static_check(code, class_name=class_name, contract=contract)
     dynamic: Dict[str, Any] = {"ran": False, "passed": False, "summary": "未执行"}
     if run_tests_too and test_files:
         with tempfile.TemporaryDirectory(prefix="ttlcache-verify-") as tmp:
@@ -251,9 +294,10 @@ def verify_code(
     class_name: str = "TTLCache",
     test_files: Optional[Dict[str, Path]] = None,
     run_tests_too: bool = True,
+    contract: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """静态 + 动态两关都过才算 passed。"""
-    static = static_check(code, class_name=class_name)
+    static = static_check(code, class_name=class_name, contract=contract)
     dynamic: Dict[str, Any] = {"ran": False, "passed": False, "summary": "未执行"}
 
     if run_tests_too and test_files:
