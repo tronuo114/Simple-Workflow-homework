@@ -21,7 +21,7 @@
 - **两种入口 + 事件流**：Tkinter 聊天面板与 CLI 共用同一套编排，`--events` 输出 JSONL 事件流；`--parallel-review` 可选主审查 + 安全审查并发。
 - **连接状态一眼可见**：面板右上角常驻「在线 / 离线 / 未连接 / 检测中」状态胶囊，按是否绑定 API Key、端点连通性与账户余额/额度自动刷新（点击可重测，也可用 `/check`）；`/test` 与运行失败提示使用同一套归类逻辑。
 
-[![tests](https://img.shields.io/badge/tests-88%20passed-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-89%20passed-brightgreen)](tests/)
 [![workflow](https://img.shields.io/badge/workflow-loop%20until%20APPROVED-blue)](#42-循环体直到代码审核通过)
 [![panel](https://img.shields.io/badge/panel-chat%20UI-9cf)](#13-第一次运行30-秒)
 [![decisions](https://img.shields.io/badge/decisions-19%20project%20%2B%20per--run-orange)](DECISIONS.md)
@@ -144,7 +144,7 @@ python -m workflow.cli run --task ttl_cache --mock
 ### 1.4 验证环境
 
 ```powershell
-python -m pytest -q                              # 88 passed（25 缓存 + 5 循环 + 27 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 18 加固）
+python -m pytest -q                              # 89 passed（25 缓存 + 5 循环 + 28 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 18 加固）
 python -m workflow.cli verify --task ttl_cache   # ✅ 通过（25 passed）
 ```
 
@@ -242,7 +242,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push.ps1 -DryRun  
 ├── tests/
 │   ├── test_ttl_cache.py     25 个缓存验收用例
 │   ├── test_workflow_loop.py 5 个循环体用例（重复 / 熔断 / 机器优先 / 双阶段续跑）
-│   ├── test_launcher_panel.py 27 个聊天面板用例（命令拼装 / 发送 / 事件渲染 / 状态 / 连接状态 / 斜杠指令）
+│   ├── test_launcher_panel.py 28 个聊天面板用例（命令拼装 / 发送 / 事件渲染 / 状态 / 连接状态 / 斜杠指令）
 │   ├── test_prompt_mode.py   3 个聊天模式用例（一次性任务 / 测试推断 / 事件流）
 │   ├── test_extensibility.py 3 个扩展性用例（注册新 Agent / 配置换流水线）
 │   ├── test_contract_prompt.py 4 个验收契约 Prompt 用例
@@ -622,7 +622,7 @@ stateDiagram-v2
 
 - 实现：[`solutions/ttl_cache.py`](solutions/ttl_cache.py)（约 300 行，含设计注释）
 - 测试：[`tests/test_ttl_cache.py`](tests/test_ttl_cache.py)（25 个用例，0.17s 跑完）
-- 结果：`python -m pytest -q` → **88 passed**（其中缓存 25 个、加固回归 18 个）
+- 结果：`python -m pytest -q` → **89 passed**（其中缓存 25 个、加固回归 18 个）
 - 由工作流自己跑一遍：面板输入「写一个带过期时间的 LRU 缓存，线程安全」→
   第 1 轮验收失败 → 修复 → 第 2 轮 `25 passed` → APPROVED（报告见 `runs/<run_id>/REPORT.md`）
 
@@ -693,7 +693,7 @@ stateDiagram-v2
 ## 七、已知限制
 
 1. **mock 不是模型能力证明**：它只证明编排正确，真实效果请 `--live`。
-2. **测试决定上限**：机器验收只覆盖已写的 25 个缓存用例、5 个循环体用例、27 个面板用例、
+2. **测试决定上限**：机器验收只覆盖已写的 25 个缓存用例、5 个循环体用例、28 个面板用例、
    3 个聊天模式用例、3 个并行审查用例、3 个扩展用例、4 个验收契约用例与 18 个加固用例；
    没覆盖的行为，LLM 审查也未必发现。
 3. **单机单写者**：同一 `run_id` 不能被两个进程同时续跑（无文件锁）。

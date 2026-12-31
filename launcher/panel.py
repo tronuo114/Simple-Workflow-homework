@@ -358,7 +358,7 @@ class Panel:
         env_file = self.home / ".env"
         if env_file.is_file():
             try:
-                for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                for line in env_file.read_text(encoding="utf-8-sig", errors="replace").splitlines():
                     if line.strip().startswith("AGENT_API_KEY="):
                         return bool(line.split("=", 1)[1].strip())
             except OSError:
@@ -575,7 +575,7 @@ class Panel:
         if not path.is_file():
             return data
         try:
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
@@ -587,7 +587,7 @@ class Panel:
 
     def _write_env(self, updates: Dict[str, str]) -> None:
         path = self.home / ".env"
-        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        existing = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
         remaining = dict(updates)
         lines: List[str] = []
         for line in existing:
@@ -607,7 +607,7 @@ class Panel:
         if not path.is_file():
             return
         kept = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
             stripped = line.strip()
             if stripped and not stripped.startswith("#") and "=" in stripped \
                     and stripped.split("=", 1)[0].strip() == key:

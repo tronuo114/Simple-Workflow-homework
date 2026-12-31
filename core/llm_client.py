@@ -41,7 +41,7 @@ def _read_env_file(path: Path) -> Dict[str, str]:
     data: Dict[str, str] = {}
     if not path.is_file():
         return data
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

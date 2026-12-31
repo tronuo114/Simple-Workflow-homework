@@ -346,6 +346,16 @@ def test_run_failure_shows_budget_hint(panel) -> None:
     assert "/model" in text
 
 
+def test_env_with_utf8_bom_is_still_recognized(panel) -> None:
+    """Windows PowerShell 写出的 UTF-8 BOM .env 也要能识别出 Key。"""
+    (panel.home / ".env").write_bytes(
+        "\ufeffAGENT_API_KEY=sk-abcdef1234567890\n".encode("utf-8")
+    )
+    panel._probe = lambda cfg: {"ok": True, "status_code": 200, "elapsed": 0.01}
+    panel._refresh_key_state()
+    assert "在线" in _wait_label(panel, "在线")
+
+
 def test_check_command_and_status_show_connection(panel) -> None:
     panel._probe = lambda cfg: {"ok": False, "status_code": 401, "elapsed": 0.01}
     panel._handle_command("/bind sk-abcdef1234567890")
