@@ -274,6 +274,60 @@ def test_missing_api_key_error_shows_actionable_hint(panel) -> None:
 
 
 
+def _wait_label(panel, needle: str, timeout: float = 2.0) -> str:
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        panel.root.update()
+        text = panel.conn_label.cget("text")
+        if needle in text:
+            return text
+        time.sleep(0.02)
+    return panel.conn_label.cget("text")
+
+
+def test_connection_status_disconnected_without_key(panel) -> None:
+    panel._refresh_key_state()
+    text = _wait_label(panel, "未连接")
+    assert "未连接" in text
+    assert "未绑定" in text
+
+
+def test_connection_status_online_after_bind_and_probe(panel) -> None:
+    panel._probe = lambda cfg: {"ok": True, "status_code": 200, "elapsed": 0.01}
+    panel._handle_command("/bind sk-abcdef1234567890")
+    text = _wait_label(panel, "在线")
+    assert "在线" in text
+    assert "模型可用" in text
+
+
+def test_connection_status_offline_variants(panel) -> None:
+    panel._probe = lambda cfg: {"ok": False, "status_code": 401, "elapsed": 0.01}
+    panel._handle_command("/bind sk-abcdef1234567890")
+    assert "鉴权失败" in _wait_label(panel, "离线")
+
+    panel._probe = lambda cfg: {"ok": False, "status_code": 503, "elapsed": 0.01}
+    panel.refresh_connection_state()
+    assert "HTTP 503" in _wait_label(panel, "HTTP 503")
+
+    panel._probe = lambda cfg: {"ok": False, "status_code": None, "error": "boom"}
+    panel.refresh_connection_state()
+    assert "网络不可达" in _wait_label(panel, "网络不可达")
+
+
+def test_check_command_and_status_show_connection(panel) -> None:
+    panel._probe = lambda cfg: {"ok": False, "status_code": 401, "elapsed": 0.01}
+    panel._handle_command("/bind sk-abcdef1234567890")
+    _wait_label(panel, "离线")
+
+    panel._handle_command("/check")
+    assert "正在重新检测" in chat_text(panel)
+
+    panel._handle_command("/status")
+    assert "连接状态：" in chat_text(panel)
+
+
 def test_version_banner_commands_match_help() -> None:
     """`--version` 的指令清单必须与 `/help` 一致。
 

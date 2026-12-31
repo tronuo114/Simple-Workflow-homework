@@ -54,7 +54,8 @@ HELP_TEXT = """可用指令（在输入框输入后按 Enter）：
   /bind                 查看是否已绑定
   /unbind               解绑（从 .env 删除 AGENT_API_KEY）
   /test                 链路自检：文件 / 目录 / 配置 / Key / 模型连通 / pytest
-  /status               查看当前配置（模式 / 轮次 / 并行 / 模型 / 接口 / 绑定状态）
+  /check                重新检测模型连通性（更新右上角在线状态）
+  /status               查看当前配置（模式 / 轮次 / 并行 / 模型 / 接口 / 绑定状态 / 连接状态）
   /model <名字>          设置模型，例：/model deepseek-chat
   /base <URL>           设置 OpenAI 兼容接口，例：/base https://api.deepseek.com/v1
   /version              查看面板构建时间（确认没在跑旧 exe）
@@ -121,6 +122,8 @@ class Panel:
         self.queue: "queue.Queue[tuple]" = queue.Queue()
         self._busy = False
         self._last_run_dir: Optional[Path] = None
+        self._probe_seq = 0
+        self._connection: Dict[str, str] = {"state": "disconnected", "detail": "未绑定 Key"}
 
         self.root.title(TITLE)
         self.root.geometry("1080x860")
@@ -219,6 +222,27 @@ class Panel:
                    command=self.open_latest_report).pack(side="right", pady=(4, 0))
         ttk.Button(head, text="🗑 清空", style="Ghost.TButton",
                    command=self.clear_chat).pack(side="right", padx=(0, 8), pady=(4, 0))
+
+        # -- 连接状态胶囊（在线 / 离线 / 未连接 / 检测中） ----------------- #
+        self.conn_box = tk.Frame(head, bg=CARD, highlightthickness=1,
+                                 highlightbackground=BORDER, cursor="hand2")
+        self.conn_box.pack(side="right", padx=(0, 10), pady=(2, 0))
+        self.conn_dot = tk.Canvas(self.conn_box, width=12, height=12, bg=CARD,
+                                  highlightthickness=0, cursor="hand2")
+        self.conn_dot_id = self.conn_dot.create_oval(2, 2, 10, 10, fill=MUTED, outline="")
+        self.conn_dot.pack(side="left", padx=(8, 4), pady=5)
+        self.conn_label = tk.Label(
+            self.conn_box, text="未连接 · 未绑定 Key", bg=CARD, fg=MUTED,
+            font=("Microsoft YaHei UI", 9, "bold"), cursor="hand2",
+        )
+        self.conn_label.pack(side="left", pady=4)
+        self.conn_refresh = tk.Label(
+            self.conn_box, text="↻", bg=CARD, fg=MUTED,
+            font=("Microsoft YaHei UI", 10, "bold"), cursor="hand2", padx=6,
+        )
+        self.conn_refresh.pack(side="left", pady=4)
+        for widget in (self.conn_box, self.conn_dot, self.conn_label, self.conn_refresh):
+            widget.bind("<Button-1>", lambda _e: self.refresh_connection_state())
 
         # -- 参数 ---------------------------------------------------------- #
         params = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
@@ -418,6 +442,11 @@ class Panel:
             self._cmd_test()
             return
 
+        if name in ("check", "ping"):
+            self.refresh_connection_state()
+            self._append("system", "正在重新检测模型连通性…（看右上角状态）")
+            return
+
         if name in ("model", "base", "baseurl", "base_url"):
             self._cmd_env(name, arg)
             return
@@ -514,6 +543,7 @@ class Panel:
             self._append("system", f"当前{label}：{self._read_env().get(key) or '（未设置，使用 config/agents.json 默认值）'}")
             return
         self._write_env({key: arg})
+        self._refresh_key_state()
         self._append("system", f"✅ 已设置{label}：{arg}（写入 .env）")
 
     def _cmd_rounds(self, arg: str) -> None:
@@ -587,6 +617,113 @@ class Panel:
             return
         key = self._read_env().get("AGENT_API_KEY", "")
         self.key_state.configure(text=f"Key：{_mask(key)}" if key else "Key：未绑定（/bind 绑定）")
+        self.refresh_connection_state()
+
+    # -- 连接状态：在线 / 离线 / 未连接 / 检测中 ------------------------ #
+    def _probe_config(self) -> Dict[str, Any]:
+        """汇总 config/agents.json + .env + 环境变量，供连通性探测使用。"""
+        cfg: Dict[str, Any] = {
+            "provider": "openai",
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-chat",
+        }
+        path = self.home / "config" / "agents.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    cfg.update(data)
+            except (OSError, json.JSONDecodeError):
+                pass
+        env = self._read_env()
+        for field, env_name in (
+            ("model", "AGENT_MODEL"),
+            ("base_url", "AGENT_BASE_URL"),
+            ("provider", "AGENT_PROVIDER"),
+        ):
+            value = os.environ.get(env_name) or env.get(env_name)
+            if value:
+                cfg[field] = value
+        key_env = str(cfg.get("api_key_env") or "AGENT_API_KEY")
+        cfg["api_key"] = (
+            os.environ.get(key_env) or env.get(key_env) or cfg.get("api_key", "")
+        )
+        return cfg
+
+    def _probe(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """真实发一次极小请求；测试可替换此方法避免触网。"""
+        from core.providers import probe_endpoint
+
+        return probe_endpoint(config, timeout=8)
+
+    def _set_connection_state(self, state: str, detail: str = "") -> None:
+        self._connection = {"state": state, "detail": detail}
+        colors = {
+            "online": SUCCESS,
+            "offline": DANGER,
+            "disconnected": MUTED,
+            "checking": ACCENT,
+        }
+        labels = {
+            "online": "在线",
+            "offline": "离线",
+            "disconnected": "未连接",
+            "checking": "检测中…",
+        }
+        color = colors.get(state, MUTED)
+        text = labels.get(state, state)
+        if detail:
+            text += f" · {detail}"
+        if hasattr(self, "conn_label"):
+            self.conn_label.configure(text=text, fg=color)
+            self.conn_dot.itemconfigure(self.conn_dot_id, fill=color)
+            self.conn_box.configure(highlightbackground=color)
+
+    def refresh_connection_state(self) -> None:
+        """按「是否有 Key + 端点连通性」刷新状态；不阻塞 UI 线程。"""
+        if not hasattr(self, "conn_label"):
+            return
+        config = self._probe_config()
+        if not str(config.get("api_key", "")).strip():
+            self._probe_seq += 1
+            self._set_connection_state("disconnected", "未绑定 Key")
+            return
+        self._probe_seq += 1
+        seq = self._probe_seq
+        self._set_connection_state("checking", "")
+
+        def worker() -> None:
+            try:
+                result = self._probe(config)
+            except Exception as exc:  # noqa: BLE001 - 探测失败统一转离线
+                result = {"ok": False, "status_code": None,
+                          "error": f"{type(exc).__name__}: {exc}"}
+            # 通过线程安全队列回到 Tk 主线程，避免从后台线程直接碰 Tk 控件
+            self.queue.put(("probe", (seq, result)))
+
+        threading.Thread(target=worker, daemon=True, name="panel-probe").start()
+
+    def _apply_probe_result(self, seq: int, result: Dict[str, Any]) -> None:
+        if seq != self._probe_seq:
+            return  # 已有更新的检测请求，忽略过期结果
+        if result.get("ok"):
+            self._set_connection_state("online", "模型可用")
+            return
+        status = result.get("status_code")
+        if status in (401, 403):
+            detail = "鉴权失败"
+        elif status is not None:
+            detail = f"HTTP {status}"
+        else:
+            detail = "网络不可达"
+        self._set_connection_state("offline", detail)
+
+    def _connection_text(self) -> str:
+        labels = {"online": "在线", "offline": "离线",
+                  "disconnected": "未连接", "checking": "检测中…"}
+        state = self._connection.get("state", "disconnected")
+        detail = self._connection.get("detail", "")
+        return labels.get(state, state) + (f"（{detail}）" if detail else "")
 
     def _status_text(self) -> str:
         env = self._read_env()
@@ -594,12 +731,13 @@ class Panel:
         return "\n".join([
             f"项目根：{self.home}",
             "模式：真实模型 live（离线 mock 已禁用）",
+            f"连接状态：{self._connection_text()}",
             f"轮次上限：{self.rounds_var.get()}",
             f"并行审查：{'开' if self.parallel_var.get() else '关'}",
             f"API Key：{_mask(key) if key else '未绑定（/bind sk-xxxx）'}",
             f"模型：{env.get('AGENT_MODEL') or '默认（config/agents.json）'}",
             f"接口：{env.get('AGENT_BASE_URL') or '默认（config/agents.json）'}",
-            "指令：/help 查看全部；/test 检查链路。",
+            "指令：/help 查看全部；/test 检查链路；/check 刷新连接状态。",
         ])
 
     # -- 命令 ----------------------------------------------------------- #
@@ -647,6 +785,9 @@ class Panel:
                     self._on_line(str(payload))
                 elif kind == "done":
                     self._on_done(int(payload))
+                elif kind == "probe":
+                    seq, result = payload
+                    self._apply_probe_result(int(seq), result)
         except queue.Empty:
             pass
         self.root.after(80, self._drain)

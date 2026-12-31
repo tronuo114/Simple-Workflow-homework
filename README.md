@@ -19,8 +19,9 @@
 - **全链路可追溯**：每次决策自动编号写入 `decisions.jsonl` / `DECISIONS.md`，每轮分支写入 `loop_trace`，结束生成 `REPORT.md`。
 - **契约驱动与 Provider 隔离**：验收规则放 `tasks/<id>/meta.json`；`core/providers.py` 隔离 Mock 与 OpenAI 兼容 HTTP 实现，`requests` 调用只出现在 provider 层。
 - **两种入口 + 事件流**：Tkinter 聊天面板与 CLI 共用同一套编排，`--events` 输出 JSONL 事件流；`--parallel-review` 可选主审查 + 安全审查并发。
+- **连接状态一眼可见**：面板右上角常驻「在线 / 离线 / 未连接 / 检测中」状态胶囊，按是否绑定 API Key 与端点连通性自动刷新（点击可重测，也可用 `/check`）。
 
-[![tests](https://img.shields.io/badge/tests-80%20passed-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-84%20passed-brightgreen)](tests/)
 [![workflow](https://img.shields.io/badge/workflow-loop%20until%20APPROVED-blue)](#42-循环体直到代码审核通过)
 [![panel](https://img.shields.io/badge/panel-chat%20UI-9cf)](#13-第一次运行30-秒)
 [![decisions](https://img.shields.io/badge/decisions-19%20project%20%2B%20per--run-orange)](DECISIONS.md)
@@ -143,7 +144,7 @@ python -m workflow.cli run --task ttl_cache --mock
 ### 1.4 验证环境
 
 ```powershell
-python -m pytest -q                              # 80 passed（25 缓存 + 5 循环 + 21 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 16 加固）
+python -m pytest -q                              # 84 passed（25 缓存 + 5 循环 + 25 面板 + 3 聊天 + 3 并行 + 3 扩展 + 4 契约 + 16 加固）
 python -m workflow.cli verify --task ttl_cache   # ✅ 通过（25 passed）
 ```
 
@@ -241,7 +242,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\push.ps1 -DryRun  
 ├── tests/
 │   ├── test_ttl_cache.py     25 个缓存验收用例
 │   ├── test_workflow_loop.py 5 个循环体用例（重复 / 熔断 / 机器优先 / 双阶段续跑）
-│   ├── test_launcher_panel.py 21 个聊天面板用例（命令拼装 / 发送 / 事件渲染 / 状态 / 斜杠指令）
+│   ├── test_launcher_panel.py 25 个聊天面板用例（命令拼装 / 发送 / 事件渲染 / 状态 / 连接状态 / 斜杠指令）
 │   ├── test_prompt_mode.py   3 个聊天模式用例（一次性任务 / 测试推断 / 事件流）
 │   ├── test_extensibility.py 3 个扩展性用例（注册新 Agent / 配置换流水线）
 │   ├── test_contract_prompt.py 4 个验收契约 Prompt 用例
@@ -300,6 +301,7 @@ python -m workflow.cli run --task ttl_cache --resume --run-id <id>
 | 控件 | 作用 |
 | --- | --- |
 | 输入框 + 发送（Enter） | 把需求发给工作流；`Shift+Enter` 换行，跑完可以继续发下一条 |
+| 右上角连接状态胶囊 | **在线 / 离线 / 未连接 / 检测中**：按「是否绑定 Key + 端点连通性」自动刷新，点击胶囊或 `↻` 可手动重测 |
 | 示例需求 / `/help` | 一键填入示例需求 / 查看全部斜杠指令 |
 | 模式 / 轮次上限 | 对应 `--mock`·`--live` / `--rounds` |
 | 并行审查 | 对应 `--parallel-review`（主审查 + 安全审查并发） |
@@ -318,11 +320,12 @@ python -m workflow.cli run --task ttl_cache --resume --run-id <id>
 | `/bind` | 查看是否已绑定（脱敏显示） |
 | `/unbind` | **解绑**：从 `.env` 删除 `AGENT_API_KEY` |
 | `/test` | **链路自检**：文件 / 运行目录 / 配置 / Key / 模型连通 / pytest / 事件流，逐项给出结果与修复建议 |
+| `/check` | 重新探测模型端点，更新右上角连接状态（在线 / 离线 / 未连接 / 检测中） |
 | `/model <名字>` | 设置模型，如 `/model deepseek-chat` |
 | `/base <URL>` | 设置 OpenAI 兼容接口，如 `/base https://api.deepseek.com/v1` |
 | `/rounds <1-20>` | 设置轮次上限（超限熔断并交出遗留问题） |
 | `/parallel on\|off` | 并行审查开关 |
-| `/status` | 查看当前配置：轮次 / 并行 / Key（脱敏）/ 模型 / 接口 |
+| `/status` | 查看当前配置：连接状态 / 轮次 / 并行 / Key（脱敏）/ 模型 / 接口 |
 | `/run <需求>` | 提交需求（等价于直接输入文字） |
 | `/report` | 打开最近一次运行报告 |
 | `/version` | 查看面板构建时间（确认没在跑旧 exe） |
@@ -619,7 +622,7 @@ stateDiagram-v2
 
 - 实现：[`solutions/ttl_cache.py`](solutions/ttl_cache.py)（约 300 行，含设计注释）
 - 测试：[`tests/test_ttl_cache.py`](tests/test_ttl_cache.py)（25 个用例，0.17s 跑完）
-- 结果：`python -m pytest -q` → **80 passed**（其中缓存 25 个、加固回归 16 个）
+- 结果：`python -m pytest -q` → **84 passed**（其中缓存 25 个、加固回归 16 个）
 - 由工作流自己跑一遍：面板输入「写一个带过期时间的 LRU 缓存，线程安全」→
   第 1 轮验收失败 → 修复 → 第 2 轮 `25 passed` → APPROVED（报告见 `runs/<run_id>/REPORT.md`）
 
@@ -690,7 +693,7 @@ stateDiagram-v2
 ## 七、已知限制
 
 1. **mock 不是模型能力证明**：它只证明编排正确，真实效果请 `--live`。
-2. **测试决定上限**：机器验收只覆盖已写的 25 个缓存用例、5 个循环体用例、21 个面板用例、
+2. **测试决定上限**：机器验收只覆盖已写的 25 个缓存用例、5 个循环体用例、25 个面板用例、
    3 个聊天模式用例、3 个并行审查用例、3 个扩展用例、4 个验收契约用例与 16 个加固用例；
    没覆盖的行为，LLM 审查也未必发现。
 3. **单机单写者**：同一 `run_id` 不能被两个进程同时续跑（无文件锁）。
