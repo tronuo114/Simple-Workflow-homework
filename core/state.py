@@ -112,6 +112,10 @@ class IllegalTransition(RuntimeError):
     """状态机迁移非法。"""
 
 
+class StateStoreError(RuntimeError):
+    """状态文件缺失、损坏或无法解析。"""
+
+
 # --------------------------------------------------------------------------- #
 # 持久化
 # --------------------------------------------------------------------------- #
@@ -146,8 +150,16 @@ class StateStore:
         os.replace(tmp, self.state_path)  # 原子替换，避免写出半个 JSON
 
     def load(self) -> WorkflowState:
-        data = json.loads(self.state_path.read_text(encoding="utf-8"))
-        return WorkflowState.from_dict(data)
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("根节点必须是 JSON 对象")
+            return WorkflowState.from_dict(data)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            raise StateStoreError(
+                f"状态文件损坏或无法读取：{self.state_path}（{exc}）。"
+                f"可删除该运行目录后重新运行，或换一个 --run-id 续跑。"
+            ) from exc
 
     def exists(self) -> bool:
         return self.state_path.is_file()
@@ -155,9 +167,10 @@ class StateStore:
     # -- 代码快照 ----------------------------------------------------------- #
     def save_artifact(self, code: str, label: str) -> Path:
         path = self.artifacts_dir / f"{label}.py"
-        path.write_text(code, encoding="utf-8")
-        latest = self.artifacts_dir / "latest.py"
-        latest.write_text(code, encoding="utf-8")
+        for target in (path, self.artifacts_dir / "latest.py"):
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_text(code, encoding="utf-8")
+            os.replace(tmp, target)
         return path
 
     def prepare_workspace(self, code: str, test_files: Dict[str, Path], module_name: str) -> Path:

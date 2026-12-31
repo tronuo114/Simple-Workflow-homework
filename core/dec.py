@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -152,7 +153,9 @@ class DecRecorder:
                     ts=(d.get("ts", "") or "").replace("T", " "),
                 )
             )
-        self.index.write_text(head + "\n".join(body) + "\n", encoding="utf-8")
+        tmp = self.index.with_name(self.index.name + ".tmp")
+        tmp.write_text(head + "\n".join(body) + "\n", encoding="utf-8")
+        os.replace(tmp, self.index)
 
     # -- 查询 --------------------------------------------------------------- #
     def all(self) -> List[Decision]:

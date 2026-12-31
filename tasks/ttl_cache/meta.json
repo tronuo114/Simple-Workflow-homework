@@ -5,5 +5,14 @@
   "target_file": "ttl_cache.py",
   "tests": ["test_ttl_cache.py"],
   "max_rounds": 3,
+  "verify": {
+    "required_methods": ["get", "put", "__init__"],
+    "signatures": {"get": 2, "put": 3},
+    "require_lock": true,
+    "hot_methods": ["get", "put"],
+    "forbid_hot_loops": true,
+    "require_ordered_structure": true,
+    "require_expiry_cleanup": true
+  },
   "_说明": "tests 里的文件名相对于仓库 tests/ 目录；编排器会把它们复制到干净工作区再跑 pytest。"
 }

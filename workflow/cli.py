@@ -143,6 +143,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         class_name=task.class_name,
         test_files=task.test_files or None,
         run_tests_too=not args.no_tests,
+        contract=task.verify_contract,
     )
     print(f"文件   : {path}")
     print(f"结论   : {'✅ 通过' if result['passed'] else '❌ 未通过'}")

@@ -497,6 +497,7 @@ class Orchestrator:
             class_name=class_name,
             test_files=test_files or None,
             run_tests_too=self.dynamic_verify,
+            contract=self.task.verify_contract,
         )
         result["tests_from"] = tests_from if test_files else None
         return result
@@ -515,6 +516,8 @@ class Orchestrator:
             "tests": list(known.meta.get("tests", [])),
             "adopted_from": known.task_id,
         })
+        if known.verify_contract is not None:
+            self.task.meta["verify"] = known.verify_contract
         try:
             (self.task.root / "requirements.md").write_text(
                 known.requirements_text, encoding="utf-8")

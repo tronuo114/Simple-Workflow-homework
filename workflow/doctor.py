@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -76,37 +75,21 @@ def _check_model(checks: List[Dict[str, Any]], config: Dict[str, Any], has_key: 
     if not has_key:
         _add(checks, "模型连通", False, "跳过：没有 API Key", "先 /bind 绑定 Key")
         return
-    try:
-        import requests
-    except Exception as exc:  # noqa: BLE001
-        _add(checks, "模型连通", False, f"requests 不可用：{exc}")
-        return
+    from core.providers import probe_endpoint
 
-    url = str(config.get("base_url", "")).rstrip("/") + "/chat/completions"
-    payload = {
-        "model": config.get("model"),
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 1,
-        "temperature": 0,
-    }
-    started = time.time()
-    try:
-        resp = requests.post(
-            url, json=payload, timeout=20,
-            headers={"Authorization": f"Bearer {config.get('api_key')}",
-                     "Content-Type": "application/json"},
-        )
-        elapsed = round(time.time() - started, 2)
-        if resp.status_code == 200:
-            _add(checks, "模型连通", True, f"HTTP 200（{elapsed}s）· {config.get('model')}")
-        elif resp.status_code in (401, 403):
-            _add(checks, "模型连通", False, f"HTTP {resp.status_code} 鉴权失败（{elapsed}s）",
-                 "Key 可能无效/过期：重新 /bind；或 /unbind 后重新绑定")
-        else:
-            _add(checks, "模型连通", False, f"HTTP {resp.status_code}（{elapsed}s）：{resp.text[:160]}",
-                 "检查 base_url / 模型名 / 账户余额")
-    except Exception as exc:  # noqa: BLE001 - 网络异常统一报在这里
-        _add(checks, "模型连通", False, f"{type(exc).__name__}: {exc}",
+    result = probe_endpoint(config)
+    elapsed = result["elapsed"]
+    status = result["status_code"]
+    if result["ok"]:
+        _add(checks, "模型连通", True, f"HTTP 200（{elapsed}s）· {config.get('model')}")
+    elif status in (401, 403):
+        _add(checks, "模型连通", False, f"HTTP {status} 鉴权失败（{elapsed}s）",
+             "Key 可能无效/过期：重新 /bind；或 /unbind 后重新绑定")
+    elif status is not None:
+        _add(checks, "模型连通", False, f"HTTP {status}（{elapsed}s）：{result.get('text', '')}",
+             "检查 base_url / 模型名 / 账户余额")
+    else:
+        _add(checks, "模型连通", False, result.get("error", "未知网络错误"),
              "检查网络、代理，或 base_url 是否可访问")
 
 
