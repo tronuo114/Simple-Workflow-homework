@@ -16,7 +16,9 @@ from core.llm_client import LLMClient, LLMError, load_config  # noqa: E402
 from core.providers import (  # noqa: E402
     OpenAICompatibleProvider,
     available_providers,
+    classify_probe,
     create_provider,
+    explain_http_error,
     probe_endpoint,
     register_provider,
 )
@@ -294,6 +296,38 @@ def test_probe_endpoint_success_and_network_error() -> None:
     assert failed["ok"] is False
     assert failed["status_code"] is None
     assert "network down" in failed["error"]
+
+
+def test_classify_probe_covers_availability_reasons() -> None:
+    cases = [
+        ({"ok": True, "status_code": 200}, "online", "ok"),
+        ({"ok": False, "status_code": None, "error": "timeout"}, "offline", "network"),
+        ({"ok": False, "status_code": 401}, "offline", "auth"),
+        ({"ok": False, "status_code": 403}, "offline", "auth"),
+        ({"ok": False, "status_code": 402}, "offline", "budget"),
+        ({"ok": False, "status_code": 400,
+          "text": '{"error":{"message":"Insufficient Balance"}}'}, "offline", "budget"),
+        ({"ok": False, "status_code": 429,
+          "text": '{"error":{"code":"insufficient_quota"}}'}, "offline", "budget"),
+        ({"ok": False, "status_code": 429, "text": "too many requests"}, "offline", "rate_limit"),
+        ({"ok": False, "status_code": 404}, "offline", "endpoint"),
+        ({"ok": False, "status_code": 400, "text": "bad tools"}, "offline", "bad_request"),
+        ({"ok": False, "status_code": 503}, "offline", "server"),
+    ]
+    for result, state, reason in cases:
+        verdict = classify_probe(result)
+        assert verdict["state"] == state, result
+        assert verdict["reason"] == reason, result
+        assert verdict["label"] and verdict["detail"]
+    assert "余额" in classify_probe({"ok": False, "status_code": 402})["hint"]
+
+
+def test_explain_http_error_mentions_budget_and_limits() -> None:
+    assert "余额/预算不足" in explain_http_error(402, "")
+    assert "余额/预算不足" in explain_http_error(400, '{"error":"insufficient quota"}')
+    assert "限流" in explain_http_error(429, "too many requests")
+    assert "端点或模型不存在" in explain_http_error(404, "")
+    assert "鉴权失败" in explain_http_error(401, "bad key")
 
 
 def test_dec_index_write_is_atomic(tmp_path: Path) -> None:

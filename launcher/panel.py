@@ -123,7 +123,10 @@ class Panel:
         self._busy = False
         self._last_run_dir: Optional[Path] = None
         self._probe_seq = 0
-        self._connection: Dict[str, str] = {"state": "disconnected", "detail": "未绑定 Key"}
+        self._connection: Dict[str, str] = {
+            "state": "disconnected", "reason": "no_key", "detail": "未绑定 Key", "hint": ""
+        }
+        self._last_offline_reason = ""
 
         self.root.title(TITLE)
         self.root.geometry("1080x860")
@@ -656,8 +659,12 @@ class Panel:
 
         return probe_endpoint(config, timeout=8)
 
-    def _set_connection_state(self, state: str, detail: str = "") -> None:
-        self._connection = {"state": state, "detail": detail}
+    def _set_connection_state(
+        self, state: str, detail: str = "", *, reason: str = "", hint: str = ""
+    ) -> None:
+        self._connection = {
+            "state": state, "reason": reason or state, "detail": detail, "hint": hint
+        }
         colors = {
             "online": SUCCESS,
             "offline": DANGER,
@@ -671,6 +678,8 @@ class Panel:
             "checking": "检测中…",
         }
         color = colors.get(state, MUTED)
+        if state == "offline" and reason in ("budget", "rate_limit"):
+            color = "#d29922"  # 余额/限流用琥珀色：不是网络坏了，而是需要充值/等待
         text = labels.get(state, state)
         if detail:
             text += f" · {detail}"
@@ -680,17 +689,21 @@ class Panel:
             self.conn_box.configure(highlightbackground=color)
 
     def refresh_connection_state(self) -> None:
-        """按「是否有 Key + 端点连通性」刷新状态；不阻塞 UI 线程。"""
+        """按「是否有 Key + 端点连通性/余额」刷新状态；不阻塞 UI 线程。"""
         if not hasattr(self, "conn_label"):
             return
         config = self._probe_config()
         if not str(config.get("api_key", "")).strip():
             self._probe_seq += 1
-            self._set_connection_state("disconnected", "未绑定 Key")
+            self._last_offline_reason = ""
+            self._set_connection_state(
+                "disconnected", "未绑定 Key", reason="no_key",
+                hint="输入 /bind sk-xxxxxxxx 绑定 API Key",
+            )
             return
         self._probe_seq += 1
         seq = self._probe_seq
-        self._set_connection_state("checking", "")
+        self._set_connection_state("checking", "", reason="checking")
 
         def worker() -> None:
             try:
@@ -706,24 +719,39 @@ class Panel:
     def _apply_probe_result(self, seq: int, result: Dict[str, Any]) -> None:
         if seq != self._probe_seq:
             return  # 已有更新的检测请求，忽略过期结果
-        if result.get("ok"):
-            self._set_connection_state("online", "模型可用")
+        from core.providers import classify_probe
+
+        verdict = classify_probe(result)
+        state = verdict["state"]
+        reason = verdict["reason"]
+        if state == "online":
+            was_offline = bool(self._last_offline_reason)
+            self._last_offline_reason = ""
+            self._set_connection_state("online", verdict["detail"], reason=reason)
+            if was_offline:
+                self._append("system", "✅ 模型连接已恢复：在线 · 模型可用")
             return
-        status = result.get("status_code")
-        if status in (401, 403):
-            detail = "鉴权失败"
-        elif status is not None:
-            detail = f"HTTP {status}"
-        else:
-            detail = "网络不可达"
-        self._set_connection_state("offline", detail)
+        if reason != self._last_offline_reason:
+            self._last_offline_reason = reason
+            self._append(
+                "error",
+                f"⚠ 模型当前不可用：{verdict['label']} · {verdict['detail']}\n"
+                f"建议：{verdict.get('hint') or '点击右上角 ↻ 重新检测'}",
+            )
+        self._set_connection_state(
+            "offline", verdict["detail"], reason=reason, hint=verdict.get("hint", "")
+        )
 
     def _connection_text(self) -> str:
         labels = {"online": "在线", "offline": "离线",
                   "disconnected": "未连接", "checking": "检测中…"}
         state = self._connection.get("state", "disconnected")
         detail = self._connection.get("detail", "")
-        return labels.get(state, state) + (f"（{detail}）" if detail else "")
+        text = labels.get(state, state) + (f"（{detail}）" if detail else "")
+        hint = self._connection.get("hint", "")
+        if state != "online" and hint:
+            text += f"\n建议：{hint}"
+        return text
 
     def _status_text(self) -> str:
         env = self._read_env()
@@ -912,12 +940,21 @@ class Panel:
         else:
             error = str(event.get("error") or "")
             hint = ""
+            low = error.lower()
             if "缺少 API Key" in error or "AGENT_API_KEY" in error:
                 hint = ("\n\n👉 当前是 live 模式但没有 Key：\n"
                         "   ① 输入 /key sk-xxxxxxxx 绑定（只写本地 .env，不回显完整 Key）\n"
                         "   ② 或输入 /mode mock 改用离线演示（不需要 Key）")
-            elif "401" in error or "鉴权" in error:
+            elif ("402" in error or "余额" in error or "预算" in error or "额度" in error
+                  or "quota" in low or "insufficient" in low or "balance" in low or "billing" in low):
+                hint = ("\n\n👉 模型账户余额/预算不足：请充值，或 /bind 更换有额度的 Key，"
+                        "或 /model 换一个可用模型。")
+            elif "401" in error or "403" in error or "鉴权" in error:
                 hint = "\n\n👉 Key 可能无效或过期：用 /key sk-新Key 重新绑定，或 /mode mock 离线演示。"
+            elif "429" in error or "限流" in error:
+                hint = "\n\n👉 请求被限流：稍等片刻再试，或 /model 换一个模型。"
+            elif "404" in error:
+                hint = "\n\n👉 端点或模型不存在：用 /base 检查接口地址是否带 /v1，/model 检查模型名。"
             self._append("error", f"运行结束：{phase}\n{error}{hint}")
 
     # ------------------------------------------------------------------ #

@@ -30,6 +30,48 @@ class LLMError(RuntimeError):
 #: 值得重试的 HTTP 状态码；其余 4xx（400/404/422 等）立即失败，避免无意义重试。
 RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 522, 524})
 
+#: 服务端错误体里表示「余额 / 预算 / 额度不足」的关键词（各家措辞不同）。
+QUOTA_KEYWORDS = (
+    "insufficient_quota", "insufficient quota", "exceeded your current quota",
+    "quota", "balance", "billing", "credit", "payment", "余额", "额度", "预算", "欠费",
+)
+
+
+def _looks_like_budget_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(keyword in low for keyword in QUOTA_KEYWORDS)
+
+
+def explain_http_error(status_code: int, text: str = "") -> str:
+    """把 HTTP 错误码 + 响应体翻译成用户能直接行动的中文原因。"""
+    body = (text or "").strip()
+    snippet = body[:300]
+    if status_code in (401, 403):
+        return f"鉴权失败(HTTP {status_code})：检查 AGENT_API_KEY / base_url" + (
+            f"（服务端：{snippet}）" if snippet else ""
+        )
+    if status_code == 402 or _looks_like_budget_error(body):
+        return "余额/预算不足(HTTP 402)：账户额度已用完，请充值或更换有额度的 API Key / 模型" + (
+            f"（服务端：{snippet}）" if snippet else ""
+        )
+    if status_code == 429:
+        return "请求限流(HTTP 429)：请求过于频繁，请稍后重试" + (
+            f"（服务端：{snippet}）" if snippet else ""
+        )
+    if status_code == 404:
+        return "端点或模型不存在(HTTP 404)：检查 base_url 是否带 /v1、模型名是否正确" + (
+            f"（服务端：{snippet}）" if snippet else ""
+        )
+    if status_code == 400:
+        return "请求被拒绝(HTTP 400)：检查模型是否支持当前调用方式/参数" + (
+            f"（服务端：{snippet}）" if snippet else ""
+        )
+    if 500 <= status_code < 600:
+        return f"服务端临时故障(HTTP {status_code})：稍后重试或检查服务商状态" + (
+            f"（服务端：{snippet}）" if snippet else ""
+        )
+    return f"HTTP {status_code}: {snippet}"
+
 
 class Provider(Protocol):
     """Agent/LLMClient 依赖的最小模型接口。"""
@@ -171,8 +213,8 @@ class OpenAICompatibleProvider:
                     }
                     return text
                 if resp.status_code in (401, 403):
-                    raise LLMError(f"鉴权失败({resp.status_code})：检查 AGENT_API_KEY / base_url")
-                err = LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                    raise LLMError(explain_http_error(resp.status_code, resp.text))
+                err = LLMError(explain_http_error(resp.status_code, resp.text))
                 if resp.status_code not in RETRYABLE_STATUS:
                     raise err
                 last_err = err
@@ -245,7 +287,7 @@ def probe_endpoint(
             "ok": resp.status_code == 200,
             "status_code": resp.status_code,
             "elapsed": round(time.time() - started, 2),
-            "text": (resp.text or "")[:160],
+            "text": (resp.text or "")[:300],
         }
     except Exception as exc:  # noqa: BLE001 - 网络异常统一返回给调用方展示
         return {
@@ -254,6 +296,63 @@ def probe_endpoint(
             "elapsed": round(time.time() - started, 2),
             "error": f"{type(exc).__name__}: {exc}",
         }
+
+
+def classify_probe(result: Dict[str, Any]) -> Dict[str, Any]:
+    """把 ``probe_endpoint`` 结果归类成稳定的可用性状态。
+
+    返回 ``{state, reason, label, detail, hint}``：
+    - ``state``：``online`` / ``offline``（供面板选颜色与主状态）；
+    - ``reason``：``ok / network / auth / budget / rate_limit / endpoint / bad_request / server / http``；
+    - ``label`` / ``detail``：直接展示给用户的中文短标签；
+    - ``hint``：下一步该做什么。
+    """
+    if result.get("ok"):
+        return {
+            "state": "online", "reason": "ok", "label": "在线",
+            "detail": "模型可用", "hint": "",
+        }
+    status = result.get("status_code")
+    text = str(result.get("text") or result.get("error") or "")
+    if status is None:
+        return {
+            "state": "offline", "reason": "network", "label": "离线",
+            "detail": "网络不可达", "hint": "检查网络/代理，或 /base 端点是否可访问",
+        }
+    if status in (401, 403):
+        return {
+            "state": "offline", "reason": "auth", "label": "离线",
+            "detail": "鉴权失败", "hint": "Key 无效或无权限：重新 /bind 绑定，或检查模型权限",
+        }
+    if status == 402 or _looks_like_budget_error(text):
+        return {
+            "state": "offline", "reason": "budget", "label": "离线",
+            "detail": "余额/预算不足", "hint": "账户余额或额度已用完：请充值，或 /bind 更换有额度的 Key / /model 换模型",
+        }
+    if status == 429:
+        return {
+            "state": "offline", "reason": "rate_limit", "label": "离线",
+            "detail": "请求限流", "hint": "请求过于频繁：稍等片刻再点 ↻ 重测，或降低调用频率",
+        }
+    if status == 404:
+        return {
+            "state": "offline", "reason": "endpoint", "label": "离线",
+            "detail": "端点/模型不存在", "hint": "检查 /base 是否包含 /v1、/model 名字是否正确",
+        }
+    if status == 400:
+        return {
+            "state": "offline", "reason": "bad_request", "label": "离线",
+            "detail": "请求被拒绝", "hint": "检查模型是否支持当前调用方式/参数，或换一个模型",
+        }
+    if 500 <= status < 600:
+        return {
+            "state": "offline", "reason": "server", "label": "离线",
+            "detail": f"服务端故障(HTTP {status})", "hint": "服务商临时故障：稍后重试，或检查服务商状态",
+        }
+    return {
+        "state": "offline", "reason": "http", "label": "离线",
+        "detail": f"HTTP {status}", "hint": "检查 /base、/model 与账户状态",
+    }
 
 
 def _build_mock(config: Dict[str, Any], *, mock_root: Optional[Path] = None, session: Any = None) -> Provider:
@@ -274,9 +373,12 @@ __all__ = [
     "OpenAICompatibleProvider",
     "Provider",
     "ProviderFactory",
+    "QUOTA_KEYWORDS",
     "RETRYABLE_STATUS",
     "available_providers",
+    "classify_probe",
     "create_provider",
+    "explain_http_error",
     "probe_endpoint",
     "register_provider",
 ]

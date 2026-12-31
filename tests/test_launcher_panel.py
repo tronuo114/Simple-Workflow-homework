@@ -309,11 +309,41 @@ def test_connection_status_offline_variants(panel) -> None:
 
     panel._probe = lambda cfg: {"ok": False, "status_code": 503, "elapsed": 0.01}
     panel.refresh_connection_state()
-    assert "HTTP 503" in _wait_label(panel, "HTTP 503")
+    assert "服务端故障" in _wait_label(panel, "服务端故障")
 
     panel._probe = lambda cfg: {"ok": False, "status_code": None, "error": "boom"}
     panel.refresh_connection_state()
     assert "网络不可达" in _wait_label(panel, "网络不可达")
+
+
+def test_connection_status_budget_and_rate_limit(panel) -> None:
+    panel._probe = lambda cfg: {"ok": False, "status_code": 402, "elapsed": 0.01}
+    panel._handle_command("/bind sk-abcdef1234567890")
+    text = _wait_label(panel, "余额/预算不足")
+    assert "离线" in text and "余额/预算不足" in text
+    assert "余额/预算不足" in chat_text(panel)
+    assert "充值" in chat_text(panel)
+
+    panel._probe = lambda cfg: {"ok": False, "status_code": 429,
+                                "text": '{"error":{"message":"rate limit"}}', "elapsed": 0.01}
+    panel.refresh_connection_state()
+    assert "请求限流" in _wait_label(panel, "请求限流")
+
+    # 429 但响应体明确是额度不足 → 归类为预算不足，而不是限流
+    panel._probe = lambda cfg: {"ok": False, "status_code": 429,
+                                "text": '{"error":{"code":"insufficient_quota"}}', "elapsed": 0.01}
+    panel.refresh_connection_state()
+    assert "余额/预算不足" in _wait_label(panel, "余额/预算不足")
+
+
+def test_run_failure_shows_budget_hint(panel) -> None:
+    panel.render_event({
+        "type": "done", "phase": "FAILED", "round": 0, "max_rounds": 3,
+        "error": "LLMError: 余额/预算不足：账户额度已用完",
+    })
+    text = chat_text(panel)
+    assert "充值" in text
+    assert "/model" in text
 
 
 def test_check_command_and_status_show_connection(panel) -> None:

@@ -75,22 +75,21 @@ def _check_model(checks: List[Dict[str, Any]], config: Dict[str, Any], has_key: 
     if not has_key:
         _add(checks, "模型连通", False, "跳过：没有 API Key", "先 /bind 绑定 Key")
         return
-    from core.providers import probe_endpoint
+    from core.providers import classify_probe, probe_endpoint
 
     result = probe_endpoint(config)
+    verdict = classify_probe(result)
     elapsed = result["elapsed"]
     status = result["status_code"]
-    if result["ok"]:
+    if verdict["state"] == "online":
         _add(checks, "模型连通", True, f"HTTP 200（{elapsed}s）· {config.get('model')}")
-    elif status in (401, 403):
-        _add(checks, "模型连通", False, f"HTTP {status} 鉴权失败（{elapsed}s）",
-             "Key 可能无效/过期：重新 /bind；或 /unbind 后重新绑定")
-    elif status is not None:
-        _add(checks, "模型连通", False, f"HTTP {status}（{elapsed}s）：{result.get('text', '')}",
-             "检查 base_url / 模型名 / 账户余额")
-    else:
-        _add(checks, "模型连通", False, result.get("error", "未知网络错误"),
-             "检查网络、代理，或 base_url 是否可访问")
+        return
+    extra = str(result.get("text") or result.get("error") or "").strip()[:160]
+    code_part = f"HTTP {status}，" if status is not None else ""
+    detail = f"{verdict['label']} · {verdict['detail']}（{code_part}{elapsed}s）"
+    if extra:
+        detail += f"：{extra}"
+    _add(checks, "模型连通", False, detail, verdict.get("hint", ""))
 
 
 def _check_pytest(checks: List[Dict[str, Any]]) -> None:
